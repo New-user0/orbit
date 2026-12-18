@@ -99,6 +99,8 @@ export function buildLocationServiceMap(
             if (Option.isSome(live)) return Context.get(live.value, Config.Service)
             return Context.get(yield* configs.contextEffect(key), Config.Service)
           }),
+        // A boot that finished set its `close`.
+        started: () => Array.from(builds).flatMap(([ref, build]) => (build.close === undefined ? [] : [ref])),
         get: (ref: Location.Ref) => inner.get(LocationServiceMap.canonical(ref)),
         contextEffect: (ref: Location.Ref) => inner.contextEffect(LocationServiceMap.canonical(ref)),
         contextEffectOption: (ref: Location.Ref) => inner.contextEffectOption(LocationServiceMap.canonical(ref)),

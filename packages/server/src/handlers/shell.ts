@@ -1,6 +1,6 @@
+import { FSUtil } from "@orbit/util/fs-util"
 import { Shell } from "@orbit/core/shell"
 import { Location } from "@orbit/core/location"
-import { Project } from "@orbit/core/project"
 import { Global } from "@orbit/util/global"
 import { WorkspaceTrust } from "@orbit/core/workspace-trust"
 import { Effect } from "effect"
@@ -12,7 +12,7 @@ import { requireTrusted, requireTrustedAt, resolveNamed } from "./trust-error"
 
 export const ShellHandler = HttpApiBuilder.group(Api, "server.shell", (handlers) =>
   Effect.gen(function* () {
-    const folders = { projects: yield* Project.Service, trust: yield* WorkspaceTrust.Service }
+    const folders = { fs: yield* FSUtil.Service, trust: yield* WorkspaceTrust.Service }
     const global = yield* Global.Service
     return handlers
       .handle(

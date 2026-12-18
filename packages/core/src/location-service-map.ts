@@ -13,6 +13,12 @@ export interface Map extends LayerMap.LayerMap<Location.Ref, Instance.Services, 
    * borrow's scope. A map that cannot build it starts the Location to read it.
    */
   readonly config?: (ref: Location.Ref) => Effect.Effect<Config.Interface, never, Scope.Scope>
+  /**
+   * The Locations whose services have started, read without waiting for one that is still starting: a Location that is
+   * starting reads the folder's trust as it starts, and one that waits on a read held elsewhere must not hold a caller
+   * that only wants to bring the started ones up to date.
+   */
+  readonly started?: () => ReadonlyArray<Location.Ref>
 }
 
 export class Service extends Context.Service<Service, Map>()("@orbit/example/LocationServiceMap") {

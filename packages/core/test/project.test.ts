@@ -11,6 +11,7 @@ import { Project } from "@orbit/core/project"
 import { ProjectSchema } from "@orbit/core/project/schema"
 import { ProjectTable } from "@orbit/core/project/sql"
 import { AbsolutePath } from "@orbit/core/schema"
+import { FSUtil } from "@orbit/util/fs-util"
 import { Hash } from "@orbit/util/hash"
 import { plant, withCurrentDirectoryOnPath } from "./fixture/decoy"
 import { tmpdir } from "./fixture/tmpdir"
@@ -171,6 +172,100 @@ async function initRepo(dir: string, opts?: { commit?: boolean; remote?: string 
 async function rootCommit(dir: string) {
   return (await $`git rev-list --max-parents=0 HEAD`.cwd(dir).text()).trim()
 }
+
+// `Project.canonical` is the canonical folder that `resolve` gives a folder, read from the files alone, so that a trust
+// question about a folder nobody opened (`ProjectTrust.outward`) writes no row and starts no git (sweep-m6-a-instructions,
+// coordinator decision of 17 Dec, class 3). Each row asks it first, checks that no project row was written, and then
+// checks that `resolve`, which these tests run trusted and so with git, names the same folder. A `.git` that git stops at
+// but that holds no layout Orbit reads does not settle it. Mutations: a folder with no marker, or one below `.hg`,
+// answered with none fails its row; the holder of `.git` instead of its layout's main checkout fails the linked
+// worktree's row; the folder itself for a `.git` with no layout fails the last row; the folder as it was spelled
+// instead of its real path fails the row reached through a link.
+describe("Project.canonical", () => {
+  const withFiles = testEffect(
+    AppNodeBuilder.build(LayerNode.group([Project.node, Database.node, Bus.node, FSUtil.node])),
+  )
+  const rows = [
+    {
+      name: "a folder with no marker",
+      build: async (root: string) => {
+        await fs.mkdir(path.join(root, "plain", "sub"), { recursive: true })
+      },
+      ask: "plain/sub",
+      canonical: "plain/sub",
+    },
+    {
+      // A junction on Windows, which needs no elevation; a folder link elsewhere.
+      name: "a folder reached through a link",
+      build: async (root: string) => {
+        await fs.mkdir(path.join(root, "target", "sub"), { recursive: true })
+        await fs.symlink(path.join(root, "target"), path.join(root, "via"), "junction")
+      },
+      ask: "via/sub",
+      canonical: "target/sub",
+    },
+    {
+      name: "a folder below a repository",
+      build: async (root: string) => {
+        await fs.mkdir(path.join(root, "repo", "app"), { recursive: true })
+        await initRepo(path.join(root, "repo"), { commit: true })
+      },
+      ask: "repo/app",
+      canonical: "repo",
+    },
+    {
+      name: "a linked worktree that its repository lists",
+      build: async (root: string) => {
+        await fs.mkdir(path.join(root, "main"))
+        await initRepo(path.join(root, "main"), { commit: true })
+        await $`git worktree add ${path.join(root, "linked")} -b linked`.cwd(path.join(root, "main")).quiet()
+      },
+      ask: "linked",
+      canonical: "main",
+    },
+    {
+      name: "a folder below .hg",
+      build: async (root: string) => {
+        await fs.mkdir(path.join(root, "hg", ".hg"), { recursive: true })
+        await fs.mkdir(path.join(root, "hg", "app"))
+      },
+      ask: "hg/app",
+      canonical: "hg",
+    },
+    {
+      name: "a folder whose .git file git would stop at",
+      build: async (root: string) => {
+        await fs.mkdir(path.join(root, "broken"))
+        await fs.writeFile(path.join(root, "broken", ".git"), "not a pointer\n")
+      },
+      ask: "broken",
+      canonical: undefined,
+    },
+  ] as const
+
+  for (const row of rows)
+    withFiles.live(
+      `${row.name}: ${row.canonical === undefined ? "is not settled" : "names the folder resolve names"}, and writes no row`,
+      () =>
+        Effect.gen(function* () {
+          const tmp = yield* Effect.acquireRelease(
+            Effect.promise(() => tmpdir()),
+            (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]()),
+          )
+          yield* Effect.promise(() => row.build(tmp.path))
+          const files = yield* FSUtil.Service
+          const database = yield* Database.Service
+          const project = yield* Project.Service
+          const found = yield* Project.canonical(files, abs(path.join(tmp.path, row.ask)))
+          expect(yield* database.db.select().from(ProjectTable).all()).toEqual([])
+          if (row.canonical === undefined) return expect(found).toBeUndefined()
+          const named = yield* real(path.join(tmp.path, row.canonical))
+          expect(found).toBe(named)
+          expect((yield* project.resolve(abs(path.join(tmp.path, row.ask)))).canonical).toBe(named)
+        }),
+      CORE_STALL_LIMIT,
+    )
+})
 
 describe("Project.resolve", () => {
   it.live("creates distinct deterministic projects for exact markerless directories", () =>

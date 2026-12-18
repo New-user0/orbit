@@ -277,6 +277,8 @@ it.live(
       })
       const server = yield* startServer(folders.config, untrusted)
       yield* Effect.promise(async () => {
+        // A client opens the repository and then trusts it: a grant of a folder nobody opened starts nothing there.
+        expect((await request(server, "GET", "/api/location", { directory: folders.repo })).status).toBe(200)
         expect((await grant(server, folders.repo)).status).toBe(200)
         expect((await grant(server, folders.trusted)).status).toBe(200)
         const statuses = async () => {

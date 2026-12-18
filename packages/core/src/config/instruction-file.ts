@@ -4,7 +4,6 @@ import { CompatInstructions } from "@orbit/compat/instructions"
 import type { Entry } from "@orbit/schema/config"
 import { Glob } from "@orbit/util/glob"
 import { FSUtil } from "@orbit/util/fs-util"
-import { LinkShare } from "@orbit/util/link-share"
 import { Effect, Result } from "effect"
 import { basename, dirname, extname, posix, relative, win32 } from "path"
 import { ConfigMarkdown } from "./markdown.js"
@@ -883,8 +882,9 @@ export type Loaded = {
 
 /**
  * An import that a project file made and that was left out because it leads outside the project and the folder that holds
- * the importing file is not trusted to reach out. `directory` is the folder whose trust would lift it, when a grant made
- * from this session could.
+ * the importing file is not trusted to reach out. `target` is the import as the importer spelled it, resolved against the
+ * importer's folder, and not where a link in it leads. `directory` is the folder whose trust would lift it, when a grant
+ * made from this session could.
  */
 export type Skipped = { readonly importer: string; readonly target: string; readonly directory?: string }
 
@@ -904,7 +904,13 @@ type LoadInput = {
   readonly fs: Pick<FSUtil.Interface, "isFile" | "readFileStringSafe">
   /** Where a path really leads, a link to a network share named as the share without being opened (`ProjectTrust.leads`). */
   readonly leads: (spelling: string) => Effect.Effect<string>
-  /** Whether a project file may import this file (project scope only): its real path and the way it was spelled. */
+  /**
+   * Where a project file's import leads, followed only while it stays where `allow` can accept it, so that a place it
+   * refuses is not looked at (`ProjectTrust.reach`). `allow` is asked about this; `leads` only once `outward` let an import
+   * in from outside.
+   */
+  readonly reach: (spelling: string) => Effect.Effect<string>
+  /** Whether a project file may import this file (project scope only): where it leads (`reach`) and how it was spelled. */
   readonly allow: (real: string, spelling: string) => Effect.Effect<boolean>
   /**
    * Asked only after `allow` refused: whether the folder that holds the importing file (a real path) lets it import from
@@ -927,9 +933,12 @@ type LoadInput = {
  * there, is a folder, is not text, is excluded or cannot be read is skipped with a line in the log, and costs only
  * itself. A file with nothing left once it is processed adds nothing, and its imports are not followed.
  *
- * Before an import is statted, resolved or read, a network path is refused, then the path is followed to where it really
- * leads and that real path is what `allow` is asked about and what is read. The result is `undefined` when the file
- * itself cannot be read; `read` lists every import that was read, for the caller to watch.
+ * Before an import is statted, resolved or read, a network path is refused. A project file's import is then followed
+ * only while it stays where `allow` can accept it (`reach`), and `allow` decides on that before anything of the target is
+ * looked at: a refused target is never statted, resolved, read as a link or read. An allowed import is read where it
+ * leads; one that `outward` lets in from outside is followed to its real path first (`leads`), and that is what is read. A
+ * user file's import is followed to its real path. The result is `undefined` when the file itself cannot be read; `read`
+ * lists every import that was read, for the caller to watch.
  */
 export const load = Effect.fn("ConfigInstructionFile.load")(function* (input: LoadInput) {
   const platform = input.platform ?? process.platform
@@ -945,60 +954,80 @@ export const load = Effect.fn("ConfigInstructionFile.load")(function* (input: Lo
   // may be held by a folder that is trusted.
   const dead = (spelling: string, importer?: string) =>
     `dead\u0000${importer === undefined ? "" : key(importer)}\u0000${key(spelling)}`
+  // Windows does not tell drive letters apart, and the file system may hand either back.
+  const drive = (file: string) => (platform === "win32" ? file.replace(/^[a-z]:/, (letter) => letter.toUpperCase()) : file)
 
   // False only when the file at depth 0 cannot be read.
   const handle = (spelling: string, importer: string | undefined, depth: number): Effect.Effect<boolean, FSUtil.Error> =>
     Effect.gen(function* () {
       if (depth >= DEPTH) return true
-      if (importer === undefined && input.visited.has(key(input.path))) return true
-      if (importer !== undefined) {
-        if (
-          /^[\\/]{2}/.test(spelling) ||
-          input.visited.has(key(spelling)) ||
-          input.visited.has(dead(spelling)) ||
-          input.visited.has(dead(spelling, importer))
-        )
-          return true
-        if (excluded(input.patterns, [spelling])) {
-          yield* Effect.logDebug("instruction import excluded", { path: spelling })
-          return true
-        }
-        // Each token that gets as far as a walk of its path spends from the pass's allowance.
-        const budget = budgetOf(input.visited)
-        if (budget.left <= 0) return true
-        budget.left--
+      if (importer === undefined)
+        return input.visited.has(key(input.path)) || (yield* take(drive(input.path), spelling, importer, depth))
+      if (
+        /^[\\/]{2}/.test(spelling) ||
+        input.visited.has(key(spelling)) ||
+        input.visited.has(dead(spelling)) ||
+        input.visited.has(dead(spelling, importer))
+      )
+        return true
+      if (excluded(input.patterns, [spelling])) {
+        yield* Effect.logDebug("instruction import excluded", { path: spelling })
+        return true
       }
-      // Windows does not tell drive letters apart, and the file system may hand either back.
-      const led = importer === undefined ? input.path : yield* input.leads(spelling)
-      const real = platform === "win32" ? led.replace(/^[a-z]:/, (drive) => drive.toUpperCase()) : led
+      // Each token that gets as far as a walk of its path spends from the pass's allowance; the loop that hands it over
+      // checks that some is left.
+      budgetOf(input.visited).left--
+      // A project file's import is decided on where it leads as far as it may be followed (`reach`), before the target is
+      // looked at: a refused target is never statted, resolved, read as a link or read, so a refused import costs the same
+      // whether it is there or not. A user file's import is followed to its real path at once, and is not asked about.
+      const near = drive(yield* (input.scope === "project" ? input.reach : input.leads)(spelling))
+      if (!(yield* usable(spelling, near))) return true
+      if (input.scope === "user") return yield* take(near, spelling, importer, depth)
+      if (!(yield* input.allow(near, spelling)) && (yield* held(spelling, importer))) return true
+      // Let in: only now is it followed to where it really leads, which is what is read. A part that the file system
+      // resolves but that does not read as a link (a mount point) can lead elsewhere than `reach` found, and that place is
+      // asked about in its turn.
+      const real = drive(yield* input.leads(spelling))
+      if (!(yield* usable(spelling, real))) return true
+      if (key(real) !== key(near) && !(yield* input.allow(real, spelling)) && (yield* held(spelling, importer))) return true
+      return yield* take(real, spelling, importer, depth)
+    })
+
+  // Whether the holder of the importing file keeps out an import that `allow` refused. The holder decides, not the file
+  // that was imported: a chain does not inherit. A held import is named as the importer spelled it, as where a link leads
+  // is not the project's to show; a spelling refused once is not asked about again in the pass (`dead`), so each has one
+  // warning.
+  const held = Effect.fnUntraced(function* (spelling: string, importer: string) {
+    const known = outward.get(importer) ?? (input.outward ? yield* input.outward(importer) : { open: false })
+    outward.set(importer, known)
+    if (known.open) return false
+    input.visited.add(dead(spelling, importer))
+    skipped.push({ importer, target: spelling, ...(known.directory === undefined ? {} : { directory: known.directory }) })
+    return true
+  })
+
+  // Whether an import that leads to `real` may be looked at further: not a network path, not handled already in the pass,
+  // not excluded. A chain of links that was never followed to its end is answered with two separators in front
+  // (`LinkShare.unresolved`), so it is refused as a network path is.
+  const usable = Effect.fnUntraced(function* (spelling: string, real: string) {
+    if (/^[\\/]{2}/.test(real)) {
+      yield* Effect.logDebug("instruction import refused", { path: spelling, reason: "a network path, or links with no end" })
+      return false
+    }
+    if (input.visited.has(key(real))) return false
+    if (!excluded(input.patterns, [real])) return true
+    yield* Effect.logDebug("instruction import excluded", { path: spelling })
+    return false
+  })
+
+  // Reads a file the pass may read (`real`), and what it imports. False only when the file at depth 0 cannot be read.
+  const take = (real: string, spelling: string, importer: string | undefined, depth: number): Effect.Effect<boolean, FSUtil.Error> =>
+    Effect.gen(function* () {
       if (importer !== undefined) {
-        if (/^[\\/]{2}/.test(real) || LinkShare.isUnresolved(real)) {
-          yield* Effect.logDebug("instruction import refused", { path: spelling, reason: "a network path, or links with no end" })
-          return true
-        }
-        if (input.visited.has(key(real))) return true
-        if (excluded(input.patterns, [real])) {
-          yield* Effect.logDebug("instruction import excluded", { path: spelling })
-          return true
-        }
         // Not there, or not a file (a folder, a pipe, a device): skipped without a word, as prose such as `@team` is common.
         if (!(yield* input.fs.isFile(real))) {
           input.visited.add(dead(spelling))
           return true
-        }
-        if (input.scope === "project" && !(yield* input.allow(real, spelling))) {
-          // The holder of the importing file decides, not the file that was imported: a chain does not inherit.
-          const known = outward.get(importer) ?? (input.outward ? yield* input.outward(importer) : { open: false })
-          outward.set(importer, known)
-          if (!known.open) {
-            // One warning for each importer and target, however many ways the importer spells it.
-            input.visited.add(dead(spelling, importer))
-            if (!skipped.some((item) => item.importer === importer && key(item.target) === key(real)))
-              skipped.push(
-                known.directory === undefined ? { importer, target: real } : { importer, target: real, directory: known.directory },
-              )
-            return true
-          }
         }
         if (!isText(spelling)) {
           yield* Effect.logDebug("instruction import skipped", { path: spelling, reason: "not a text file" })

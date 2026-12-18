@@ -221,15 +221,17 @@ it and never on a network share, so a repository cannot pull a secret or another
 model provider. A reference that is not expanded stays in the text as it was written, and expands once the folder is
 trusted.
 
-Instruction files are held to the folder in the same way. While the project is untrusted, `ORBIT.md`, `AGENTS.md` and
-another product's instruction file load only when the file, and the file it links to, are inside the project's folders.
-A repository that ships `AGENTS.md` as a symlink to an SSH key or a credentials file used to have it read into the
-first request to your model provider; the link is now skipped. So is an instruction file in a folder above the project,
-because the project does not vouch for what surrounds it, and one that the model's reads find in a folder of the
-project, whose link leads out of it. Each file that is skipped is logged once, as a warning that says `instruction file
+Instruction files are held to the folder in the same way: nothing a folder supplies is read until the folder is
+trusted, and that includes `ORBIT.md`, `AGENTS.md`, `ORBIT.local.md` and another product's instruction file. A
+repository that ships `AGENTS.md` as a symlink to an SSH key or a credentials file used to have it read into the first
+request to your model provider; until you trust the project, nothing of it is read. Once the project is trusted, these
+files are read in the project's folders and in each folder above it up to your home folder, wherever their links lead,
+as the reference does; the rules in those folders are read the same way. A link in an instruction file of a project at
+your home folder or a filesystem root still has to stay inside folders you trusted, and so does a file that the model's
+reads find in a folder of the project. An import that leads outside the project still waits for the folder that holds
+the importing file to be trusted. Each file that is skipped is logged once, as a warning that says `instruction file
 skipped` and names the file, and it loads when the project is trusted, without a restart, and goes again when the trust
-is taken away. Instruction files in your own config directory are never held back, and nothing changes once the project
-is trusted, so a symlinked `AGENTS.md` that you rely on works as before.
+is taken away. Instruction files in your own config directory are never held back.
 
 Everything else that a repository can point at is held to its folder in the same way, because each of these goes to the
 model provider as well. Until the project is trusted, an agent file, a command file, a skill and an output style that a
@@ -7607,6 +7609,59 @@ The field or the part is left out with the same log line as any other unreadable
 (`session-prompt-editor.test.ts`, "device and share paths at admission").
 
 **Affects:** editor clients and SDK callers that send a device path as editor context or as a mentioned file.
+
+**What to do:** Nothing.
+
+### Lift an import warning for an outside folder from `/memory`
+
+An import in an instruction file that leads outside the project waits for the folder that holds the importing file to
+be trusted, and `/memory` lists a warning for it. Choosing that warning now asks the server which folder a grant would
+trust, names that folder, with its control characters written out, and trusts it when you answer yes. The import is
+sent from the next message on, with no restart. The warning's text names `orb trust` with that folder, quoted for a
+shell, for a client that has no such question; before, it said to run a bare `orb trust` in it. When the importing file
+is in a linked worktree, the warning names the worktree's main checkout, which is the folder that trusting either of them
+trusts; before, it named the worktree, and trusting it did not send the import. Deciding which folder holds such an
+import reads only that folder's files, and so do the question and the grant: whether you answer no or yes, the folder
+is not added to the projects the Open dialog lists and no git or other program starts there (see "Asking about or
+trusting a folder no longer lists it as a project" below). An importing file whose folder holds a `.git` that git would
+stop at, and that names no repository Orbit can read, keeps its import out even after you trust that folder.
+
+A refused import is now decided before its target is looked at, and is named as the instruction file wrote it, not by
+where a link in it leads. An import that a project not yet trusted may not reach is no longer checked for being there,
+so one that names a missing file outside the project gets a warning too. Two spellings of one refused file each get a
+warning of their own. An import through a link that leads out of the project and back into it is refused as well.
+
+The managed instruction file's imports from outside the project follow the rule a project file's import follows. A
+project at your home folder or at a filesystem root that is trusted for this session only does not open them to a
+session started in a folder below it, and that warning names no folder, since no grant from the session would open it.
+
+The `instructions` config key is still not read; its description now says so.
+
+**Affects:** people whose instruction files import files from outside the project, and clients that read the
+instruction status's `target`.
+
+**What to do:** Nothing. To send such an import, trust the folder the warning names, from `/memory` or with the command
+it gives.
+
+### Asking about or trusting a folder no longer lists it as a project
+
+Before, asking the server whether a folder is trusted (`GET /api/location/trust`), or trusting it
+(`POST /api/location/trust`), opened that folder on the server even when nothing had it open: the folder was added to
+the projects the Open dialog lists, at the top, and once trusted git started there. The same happened when a session,
+an imported session, a session move, a shell command, a terminal, a file write or an MCP server was given a folder that
+was then refused. Now a folder is decided from its files alone: its project's main folder (for a linked worktree, the
+main checkout), or the folder itself. Only the grant is recorded. The folder is listed, its plugins and MCP servers
+start, and git runs there once you open it. A folder that is open reads its config again before the answer, as before,
+and every open folder reads its instruction files again, so the next message carries an import the grant opened. A folder
+that is still opening, as it is while the TUI asks its startup trust question, is not waited for: it hears a grant or a
+revoke made while it reads its config for the first time, for that folder or for one above it, and reads its config
+again before it has opened. Before, such a grant could be missed, and the folder kept its config of before the grant
+until it was opened again. This covers the `/memory` question about an import's folder, `orb trust <folder>`, `orb trust --list`, and every client's
+trust question. A name that is not a folder on the disk, such as a session's folder that was removed, is still refused;
+the answer is now a 400 that names `location.directory`.
+
+**Affects:** people who ask about or trust folders they have not opened, through `/memory`, `orb trust` or a client of
+the API. The answers are the same; what changes is that the folder no longer appears in the Open dialog afterwards.
 
 **What to do:** Nothing.
 

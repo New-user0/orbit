@@ -9,6 +9,7 @@ import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
 import { AbsolutePath } from "@orbit/core/schema"
 import { Directory, Document, Info, type Entry } from "@orbit/schema/config"
 import { FSUtil } from "@orbit/util/fs-util"
+import { LinkShare } from "@orbit/util/link-share"
 import { LayerNode } from "@orbit/util/effect/layer-node"
 import { scriptedMarkdown } from "../fixture/front-matter"
 import { canLinkFile } from "../fixture/symlink"
@@ -804,6 +805,7 @@ describe("ConfigInstructionFile.load", () => {
       home: options.home ?? path.join(root, "home"),
       fs: fs_,
       leads: fs_.resolve,
+      reach: fs_.resolve,
       allow: options.allow ?? pass,
       platform: options.platform,
     })
@@ -870,6 +872,7 @@ describe("ConfigInstructionFile.load", () => {
         home: root,
         fs: fs_,
         leads: fs_.resolve,
+        reach: fs_.resolve,
         allow: pass,
       })
       expect(loaded?.files.map((item) => item.content)).toEqual(["B @./x.md", "X"])
@@ -924,6 +927,146 @@ describe("ConfigInstructionFile.load", () => {
       expect(names(root, yield* run(root, "a.md"))).toEqual(["a.md", "b.md"])
     }),
   )
+
+  // The other order: the link's spelling is new, so only where it leads shows that the file was handled already.
+  linked("loads a file reached directly and then through a link once", () =>
+    Effect.gen(function* () {
+      const root = yield* tree({ "a.md": "@./b.md @./l.md", "b.md": "B" })
+      yield* Effect.promise(() => fs.symlink(path.join(root, "b.md"), path.join(root, "l.md")))
+      expect(names(root, yield* run(root, "a.md"))).toEqual(["a.md", "b.md"])
+    }),
+  )
+
+  // Windows does not tell drive letters apart, and a path may come back with the drive in lower case: the file and its
+  // import are read, listed and asked about with it in upper case. The file system here holds only the upper-case
+  // spellings, so a lower-case one reads nothing; it is a fake, so the row runs on every platform.
+  it.live("reads, lists and asks about a file and its import with the drive in upper case on Windows", () =>
+    Effect.gen(function* () {
+      const files = new Map([
+        ["C:\\repo\\a.md", "A @C:/repo/b.md"],
+        ["C:\\repo\\b.md", "B"],
+      ])
+      const lower = (file: string) => Effect.succeed(file.replace(/^C:/, "c:"))
+      const asked: string[] = []
+      const loaded = yield* ConfigInstructionFile.load({
+        path: "c:\\repo\\a.md",
+        scope: "project",
+        visited: new Set(),
+        patterns: [],
+        home: "C:\\home",
+        platform: "win32",
+        fs: { isFile: (file) => Effect.succeed(files.has(file)), readFileStringSafe: (file) => Effect.succeed(files.get(file)) },
+        leads: lower,
+        reach: lower,
+        allow: (real) => (asked.push(real), Effect.succeed(true)),
+      })
+      expect(loaded?.files.map((item) => item.path)).toEqual(["C:\\repo\\a.md", "C:\\repo\\b.md"])
+      expect(loaded?.read).toEqual(["C:\\repo\\b.md"])
+      expect(asked).toEqual(["C:\\repo\\b.md"])
+    }),
+  )
+
+  // Only a token that gets as far as a walk of its path spends from the pass's allowance: a network path (here the home
+  // folder is a share, so `~/` names one) and another spelling of a file handled already are dropped before it, so as
+  // many of them as the allowance holds still leave room for the import after them. A fake file system on Windows paths,
+  // so the row runs on every platform.
+  it.live("spends nothing of the pass's allowance on a network path or on a spelling of a file handled already", () =>
+    Effect.gen(function* () {
+      const files = new Map([
+        ["C:\\repo\\a.md", ""],
+        ["C:\\repo\\b.md", "B"],
+        ["C:\\repo\\c.md", "C"],
+      ])
+      const count = ConfigInstructionFile.MAX_IMPORTS
+      files.set(
+        "C:\\repo\\a.md",
+        [
+          ...Array.from({ length: count }, (_, number) => `@~/n${number}.md`),
+          "@C:/repo/b.md",
+          ...Array.from({ length: count }, (_, number) => `@C:/repo/d${number}/../b.md`),
+          "@C:/repo/c.md",
+        ].join("\n"),
+      )
+      const walked: string[] = []
+      const same = (file: string) => (walked.push(file), Effect.succeed(file))
+      const loaded = yield* ConfigInstructionFile.load({
+        path: "C:\\repo\\a.md",
+        scope: "project",
+        visited: new Set(),
+        patterns: [],
+        home: "\\\\server\\home",
+        platform: "win32",
+        fs: { isFile: (file) => Effect.succeed(files.has(file)), readFileStringSafe: (file) => Effect.succeed(files.get(file)) },
+        leads: same,
+        reach: same,
+        allow: pass,
+      })
+      expect(loaded?.files.map((item) => item.path)).toEqual(["C:\\repo\\a.md", "C:\\repo\\b.md", "C:\\repo\\c.md"])
+      expect(walked.filter((file) => /^[\\/]{2}/.test(file))).toEqual([])
+    }),
+  )
+
+  // The holder of an importing file is asked once in a pass, however many of its imports `allow` refused: each refused
+  // import is still listed.
+  it.live("asks once whether the holder of an importing file lets it reach out, and lists each import it keeps out", () =>
+    Effect.gen(function* () {
+      const root = yield* tree({ "a.md": "@./b.md @./c.md", "b.md": "B", "c.md": "C" })
+      const fs_ = yield* FSUtil.Service
+      const holders: string[] = []
+      const loaded = yield* ConfigInstructionFile.load({
+        path: path.join(root, "a.md"),
+        scope: "project",
+        visited: new Set(),
+        patterns: [],
+        home: path.join(root, "home"),
+        fs: fs_,
+        leads: fs_.resolve,
+        reach: fs_.resolve,
+        allow: refuse,
+        outward: (importer) => (holders.push(importer), Effect.succeed({ open: false })),
+      })
+      expect(holders).toEqual([path.join(root, "a.md")])
+      expect(loaded?.skipped.map((item) => path.basename(item.target))).toEqual(["b.md", "c.md"])
+      expect(names(root, loaded)).toEqual(["a.md"])
+    }),
+  )
+
+  // A chain of links that was never followed to its end is no file: it is refused before anything is asked about it, so
+  // it is neither offered to `allow` nor listed as kept out. The plain import beside it is the control.
+  it.live("refuses an import whose links were never followed to their end, without asking about it", () =>
+    Effect.gen(function* () {
+      const root = yield* tree({ "a.md": "@./loop.md @./b.md", "b.md": "B" })
+      const fs_ = yield* FSUtil.Service
+      const endless = (file: string) =>
+        path.basename(file) === "loop.md" ? Effect.succeed(LinkShare.unresolved(file)) : fs_.resolve(file)
+      const asked: string[] = []
+      const loaded = yield* ConfigInstructionFile.load({
+        path: path.join(root, "a.md"),
+        scope: "project",
+        visited: new Set(),
+        patterns: [],
+        home: path.join(root, "home"),
+        fs: fs_,
+        leads: endless,
+        reach: endless,
+        allow: (real) => (asked.push(real), Effect.succeed(true)),
+      })
+      expect(asked.map((item) => path.basename(item))).toEqual(["b.md"])
+      expect(loaded?.skipped).toEqual([])
+      expect(names(root, loaded)).toEqual(["a.md", "b.md"])
+    }),
+  )
+
+  // `instructions_exclude` is asked of where an import leads as well as of its spelling, in either scope. Mutation: no
+  // exclusion of where it leads loads the excluded file.
+  for (const scope of ["user", "project"] as const)
+    linked(`leaves out a ${scope} file's import whose spelling is not excluded but whose target is`, () =>
+      Effect.gen(function* () {
+        const root = yield* tree({ "a.md": "@./l.md", "private/b.md": "B" })
+        yield* Effect.promise(() => fs.symlink(path.join(root, "private", "b.md"), path.join(root, "l.md")))
+        expect(names(root, yield* run(root, "a.md", { scope, patterns: ["**/private/**"] }))).toEqual(["a.md"])
+      }),
+    )
 
   it.live("folds case and slash direction when it keeps the files it has handled on Windows only", () =>
     Effect.gen(function* () {
@@ -995,6 +1138,7 @@ describe("ConfigInstructionFile.load", () => {
         home: root,
         fs: { ...fs_, readFileStringSafe: (target) => (opened.push(path.basename(target)), fs_.readFileStringSafe(target)) },
         leads: fs_.resolve,
+        reach: fs_.resolve,
         allow: pass,
       })
       expect(names(root, loaded)).toEqual(["a.md", "b.md"])
@@ -1021,6 +1165,7 @@ describe("ConfigInstructionFile.load", () => {
         home: path.join(early, "home"),
         fs: fs_,
         leads: (spelling) => (asked.push(spelling), fs_.resolve(spelling)),
+        reach: (spelling) => (asked.push(spelling), fs_.resolve(spelling)),
         allow: pass,
       })
       expect(asked.length).toBeLessThanOrEqual(ConfigInstructionFile.MAX_IMPORTS)
@@ -1056,6 +1201,7 @@ describe("ConfigInstructionFile.load", () => {
         home: path.join(spread, "home"),
         fs: fs_,
         leads: (spelling) => (asked.push(spelling), fs_.resolve(spelling)),
+        reach: (spelling) => (asked.push(spelling), fs_.resolve(spelling)),
         allow: pass,
       }).pipe(Effect.provide(Logger.layer([logger])))
       expect(asked.length).toBeLessThanOrEqual(ConfigInstructionFile.MAX_IMPORTS)
@@ -1084,6 +1230,7 @@ describe("ConfigInstructionFile.load", () => {
         home: path.join(root, "home"),
         fs: fs_,
         leads: (spelling) => (asked.push(spelling), fs_.resolve(spelling)),
+        reach: (spelling) => (asked.push(spelling), fs_.resolve(spelling)),
         allow: pass,
       })
       // Three files and the 50 targets once, not 150 targets.
@@ -1104,6 +1251,7 @@ describe("ConfigInstructionFile.load", () => {
         home: path.join(root, "home"),
         fs: fs_,
         leads: (spelling) => (asked.push(spelling), fs_.resolve(spelling)),
+        reach: (spelling) => (asked.push(spelling), fs_.resolve(spelling)),
         allow: pass,
       })
       expect(names(root, loaded)).toEqual(["a.md"])
@@ -1120,6 +1268,23 @@ describe("ConfigInstructionFile.load", () => {
       })
       expect(loaded?.files.map((item) => item.content)).toEqual(["@./b.md @../out.md", "B"])
       expect(loaded?.skipped).toEqual([{ importer: path.join(root, "p", "a.md"), target: path.join(root, "out.md") }])
+    }),
+  )
+
+  // sweep-m6-a-instructions (FU-M4-117): a spelling refused once is not asked about again in the pass, so an import the file
+  // repeats is one warning and one question to the gate. Mutation: dropping the mark that the refused spelling leaves
+  // reports and asks for each repeat.
+  it.live("reports a refused import that the file repeats once, and asks the gate about it once", () =>
+    Effect.gen(function* () {
+      const root = yield* tree({ "p/a.md": "@../out.md again @../out.md and @./../out.md", "out.md": "OUT" })
+      const asked: string[] = []
+      const loaded = yield* run(path.join(root, "p"), "a.md", {
+        scope: "project",
+        allow: (real) => Effect.sync(() => (asked.push(real), false)),
+      })
+      expect(loaded?.files.map((item) => item.content)).toEqual(["@../out.md again @../out.md and @./../out.md"])
+      expect(loaded?.skipped).toEqual([{ importer: path.join(root, "p", "a.md"), target: path.join(root, "out.md") }])
+      expect(asked).toEqual([path.join(root, "out.md")])
     }),
   )
 
@@ -1150,6 +1315,7 @@ describe("ConfigInstructionFile.load", () => {
             readFileStringSafe: (file) => (touched.push(file), network(file) ? Effect.succeed(undefined) : fs_.readFileStringSafe(file)),
           },
           leads: (spelling) => (asked.push(spelling), Effect.succeed(spelling)),
+          reach: (spelling) => (asked.push(spelling), Effect.succeed(spelling)),
           allow: pass,
         })
         expect(loaded?.files).toHaveLength(1)
@@ -1177,6 +1343,7 @@ describe("ConfigInstructionFile.load", () => {
           readFileStringSafe: (file) => (touched.push(file), network(file) ? Effect.succeed(undefined) : fs_.readFileStringSafe(file)),
         },
         leads: () => Effect.succeed("\\\\server\\share\\x.md"),
+        reach: () => Effect.succeed("\\\\server\\share\\x.md"),
         allow: pass,
       })
       expect(loaded?.files).toHaveLength(1)

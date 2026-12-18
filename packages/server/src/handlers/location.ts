@@ -1,4 +1,5 @@
 import { Config } from "@orbit/core/config"
+import { InstructionDiscovery } from "@orbit/core/instruction-discovery"
 import { InstructionNotes } from "@orbit/core/instruction-notes"
 import { Location } from "@orbit/core/location"
 import { LocationServiceMap } from "@orbit/core/location-service-map"
@@ -9,15 +10,68 @@ import { WorkspaceTrust } from "@orbit/core/workspace-trust"
 import { InvalidRequestError, ServiceUnavailableError } from "@orbit/protocol/errors"
 import { AbsolutePath } from "@orbit/schema/schema"
 import { FSUtil } from "@orbit/util/fs-util"
-import { Cause, Context, Effect, RcMap } from "effect"
+import { Cause, Context, Effect } from "effect"
+import { HttpServerRequest } from "effect/unstable/http"
 import { HttpApiBuilder } from "effect/unstable/httpapi"
 import { Api } from "../api"
+import { requestRef } from "../location"
 import { requireTrusted } from "./trust-error"
 
 export const LocationHandler = HttpApiBuilder.group(Api, "server.location", (handlers) =>
   Effect.gen(function* () {
     const locations = yield* LocationServiceMap.Service
     const workspaces = yield* WorkspaceTrust.Service
+    const fs = yield* FSUtil.Service
+    // The folder a trust question or grant names. One that is not a folder on the disk, such as a session's folder that
+    // was removed, has no files to decide it by, and is refused, as opening a Location there fails (class 7).
+    const folderRef = Effect.fnUntraced(function* () {
+      const ref = yield* requestRef(fs, yield* HttpServerRequest.HttpServerRequest)
+      if (!(yield* fs.isDir(ref.directory)))
+        return yield* new InvalidRequestError({
+          message: "Invalid location.directory: not a folder",
+          field: "location.directory",
+        })
+      return ref
+    })
+    // Whether each Location the server has started is trusted, asked before a grant or a revoke changes the store. One that
+    // is still starting reads the store as it starts, and is not waited for: its start can be waiting on a read that the
+    // caller holds.
+    const held = Effect.fnUntraced(function* () {
+      return yield* Effect.forEach(
+        locations.started?.() ?? [],
+        (ref) =>
+          locations.contextEffect(ref).pipe(
+            Effect.flatMap((services) => Context.get(services, ProjectTrust.Service).trusted()),
+            Effect.map((trusted) => ({ ref, trusted })),
+            Effect.scoped,
+          ),
+        { concurrency: "unbounded" },
+      )
+    })
+    // Brings the Locations the server had started before a grant or a revoke up to it before the answer, so a client that lists
+    // or acts right after it sees each folder as it now stands (class 3). One whose own decision moved reads its config
+    // again and waits for the plugins available locally, which give the folder's providers, agents and commands; a
+    // package that still has to be installed applies later and does not hold the answer. Every one reads its instruction
+    // files again, since an import in one folder waits for another folder's trust: the next request carries an import
+    // the grant opened.
+    const settle = (before: ReadonlyArray<{ readonly ref: Location.Ref; readonly trusted: boolean }>) =>
+      Effect.forEach(
+        before,
+        (item) =>
+          locations.contextEffect(item.ref).pipe(
+            Effect.flatMap((services) =>
+              Effect.gen(function* () {
+                if ((yield* Context.get(services, ProjectTrust.Service).trusted()) !== item.trusted) {
+                  yield* Context.get(services, Config.Service).reload?.() ?? Effect.void
+                  yield* Context.get(services, Plugin.Service).refresh()
+                }
+                yield* Context.get(services, InstructionDiscovery.Service).rescan()
+              }),
+            ),
+            Effect.scoped,
+          ),
+        { discard: true, concurrency: "unbounded" },
+      )
     return handlers
       .handle(
         "location.get",
@@ -91,22 +145,31 @@ export const LocationHandler = HttpApiBuilder.group(Api, "server.location", (han
           }
         }),
       )
-      .handle("location.trust.get", () => ProjectTrust.Service.use((trust) => trust.status()))
+      // A trust question opens no Location. Opening one resolves the folder's project, which adds the folder to the
+      // projects the Open dialog lists and starts git in it once it is trusted, and a folder enters that list only when a
+      // client opens it. So the folder is decided from its files alone (`ProjectTrust.decidedBy`), as the Location's
+      // own decision would be, and the question leaves nothing behind (class 3).
+      .handle(
+        "location.trust.get",
+        Effect.fn(function* () {
+          const ref = yield* folderRef()
+          return { ...(yield* workspaces.status(yield* ProjectTrust.decidedBy(fs, ref.directory))), withheld: [] }
+        }),
+      )
       .handle(
         "location.trust.update",
         Effect.fn(function* (ctx) {
-          const trust = yield* ProjectTrust.Service
-          const plugins = yield* Plugin.Service
-          // The API does not know which client asked, so a grant says only that it came through here.
+          const ref = yield* folderRef()
+          const before = yield* held()
+          // Only the grant is recorded, for the folder the question names (`decidedBy`); a Location open there is brought
+          // up to it with every other one. The API does not know which client asked, so a grant says only that it came
+          // through here.
+          const folder = yield* ProjectTrust.decidedBy(fs, ref.directory)
           const state = ctx.payload.trust
-            ? yield* trust.grant({ persist: ctx.payload.persist ?? true, via: "api" })
-            : yield* trust.revoke()
-          // The folder's providers, agents and commands come from plugins that activate again after the config reload
-          // that the grant or revoke made, so the answer waits for the plugins available locally: a client that lists
-          // or acts right after it then sees the folder as it now stands (class 3). A package that still has to be
-          // installed applies later and does not hold the answer.
-          yield* plugins.refresh()
-          return state
+            ? yield* workspaces.grant(folder, { persist: ctx.payload.persist ?? true, via: "api" })
+            : yield* workspaces.revoke(folder)
+          yield* settle(before)
+          return { ...state, withheld: [] }
         }),
       )
       .handle("trust.list", () => workspaces.list())
@@ -121,40 +184,10 @@ export const LocationHandler = HttpApiBuilder.group(Api, "server.location", (han
               field: "directory",
             })
           // The grant is named here by folder, not by Location, so which held Locations it covered shows only by their
-          // answer before and after it: those that were trusted before and are not now.
-          const held = yield* Effect.forEach(
-            yield* RcMap.keys(locations.rcMap),
-            (ref) =>
-              locations.contextEffect(ref).pipe(
-                Effect.flatMap((services) =>
-                  Context.get(services, ProjectTrust.Service)
-                    .trusted()
-                    .pipe(Effect.map((trusted) => ({ ref, trusted }))),
-                ),
-                Effect.scoped,
-              ),
-            { concurrency: "unbounded" },
-          )
+          // answer before and after it.
+          const before = yield* held()
           const ended = yield* workspaces.forget(ctx.payload.directory)
-          // A Location the server holds for a folder this left untrusted stops applying what the folder supplied before
-          // the answer, as a revoke through the Location's own route does (class 3). A Location that was not trusted
-          // before is left alone, so its plugins do not delay the answer.
-          if (ended.length > 0)
-            yield* Effect.forEach(
-              held.filter((item) => item.trusted),
-              (item) =>
-                locations.contextEffect(item.ref).pipe(
-                  Effect.flatMap((services) =>
-                    Effect.gen(function* () {
-                      if (yield* Context.get(services, ProjectTrust.Service).trusted()) return
-                      yield* Context.get(services, Config.Service).reload?.() ?? Effect.void
-                      yield* Context.get(services, Plugin.Service).refresh()
-                    }),
-                  ),
-                  Effect.scoped,
-                ),
-              { discard: true, concurrency: "unbounded" },
-            )
+          if (ended.length > 0) yield* settle(before)
           return ended.map((item) => AbsolutePath.make(item))
         }),
       )

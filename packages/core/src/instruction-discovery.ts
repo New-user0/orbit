@@ -2,6 +2,8 @@ export * as InstructionDiscovery from "./instruction-discovery.js"
 
 import { Cause, Context, Effect, Layer, Schema, type Scope, Types } from "effect"
 import { makeLocationNode } from "@orbit/util/effect/app-node"
+import { plain } from "@orbit/util/plain"
+import { trustCommand } from "@orbit/util/trust-advice"
 import { createPatch } from "diff"
 import { Instruction } from "@orbit/schema/instruction"
 import { Bus } from "./bus.js"
@@ -384,10 +386,12 @@ function status(data: Data) {
         type: warning.directory === undefined ? "import-external" : "import-untrusted",
         target: warning.target,
         ...(warning.directory === undefined ? {} : { directory: warning.directory }),
+        // A held import names its folder and the command that trusts it, for a client with no dialog: a bare `orb trust`
+        // trusts the shell's own folder, which need not be this one (class 3). A clone picks the names (class 9).
         message:
           warning.directory === undefined
-            ? `The import of ${warning.target} was left out because it leads outside what this project may supply.`
-            : `The import of ${warning.target} was left out. The folder ${warning.directory} has to be trusted before the import is read; run \`orb trust\` in it to allow that.`,
+            ? `The import of ${plain(warning.target)} was left out because it leads outside what this project may supply.`
+            : `The import of ${plain(warning.target)} was left out. The folder ${plain(warning.directory)} has to be trusted before the import is read: trust it ${trustCommand(warning.directory)}, or choose this warning in /memory.`,
       })
     }),
   })

@@ -482,6 +482,56 @@ describe("ProjectTrust.escapes", () => {
       }).pipe(Effect.provide(loader(folders)))
     }),
   )
+
+  // `reach` reads an instruction import as a link while it stays in the project. A chain of links that never ends is
+  // given up on after `LinkShare.LIMIT` of them and answered as unresolved, which every caller refuses.
+  it.live("reads no more than the limit of links of an import that loops inside the project, and answers it as unresolved", () =>
+    Effect.gen(function* () {
+      const folders = yield* bare
+      const first = path.join(folders.repo, "first")
+      const second = path.join(folders.repo, "second")
+      yield* Effect.promise(async () => {
+        await fs.mkdir(folders.repo, { recursive: true })
+        await fs.symlink(second, first, "junction")
+        await fs.symlink(first, second, "junction")
+      })
+      const links: string[] = []
+      const counting = Layer.effect(
+        FSUtil.Service,
+        FSUtil.Service.pipe(
+          Effect.map((real) => FSUtil.Service.of({ ...real, readLink: (file) => (links.push(file), real.readLink(file)) })),
+        ),
+      ).pipe(Layer.provide(LayerNode.compile(FSUtil.node)))
+      yield* Effect.gen(function* () {
+        const project = yield* ProjectTrust.Service
+        expect(LinkShare.isUnresolved(yield* project.reach(first))).toBe(true)
+        // The folders on the way are read part by part for a share as well; only the reads of the loop count here.
+        const loop = links.filter((file) => file === first || file === second)
+        expect(loop.length).toBeGreaterThan(0)
+        expect(loop.length).toBeLessThanOrEqual(LinkShare.LIMIT + 1)
+      }).pipe(Effect.provide(loader(folders, undefined, undefined, counting)))
+    }),
+  )
+})
+
+// `decidedBy` answers a folder whose files do not settle its project (a `.git` that git stops at and that holds no layout)
+// with the folder as the disk has it, its real path, as `Project.resolve` names it before it is trusted. Mutation: the
+// folder as it was spelled (`?? directory`) fails this row.
+describe("ProjectTrust.decidedBy", () => {
+  it.live("answers a folder whose files do not settle its project by its real path, not as it was spelled", () =>
+    Effect.gen(function* () {
+      const root = (yield* tmpdirScoped()).path
+      // A junction on Windows, which needs no elevation; a folder link elsewhere.
+      yield* Effect.promise(async () => {
+        await fs.mkdir(path.join(root, "broken"))
+        await fs.writeFile(path.join(root, "broken", ".git"), "not a pointer\n")
+        await fs.symlink(path.join(root, "broken"), path.join(root, "via"), "junction")
+      })
+      const files = yield* FSUtil.Service
+      const real = yield* Effect.promise(() => fs.realpath(path.join(root, "broken")))
+      expect(yield* ProjectTrust.decidedBy(files, AbsolutePath.make(path.join(root, "via")))).toBe(AbsolutePath.make(real))
+    }).pipe(Effect.provide(LayerNode.compile(FSUtil.node))),
+  )
 })
 
 // What the plugins that read agents, commands, skills and output styles ask: a repository's config directory holds

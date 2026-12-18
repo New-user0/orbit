@@ -169,15 +169,20 @@ const layer = Layer.effect(
             home,
             fs,
             leads: trust.leads,
+            reach: trust.reach,
             // A rule that waits for a read brings no imports: the plain ones are in the baseline already.
             imports: entry.patterns === undefined,
             rules: entry.rule === true || entry.patterns !== undefined,
             allow: (real, spelling) => trust.importable(spelling, real),
-            // What an administrator's file imports from outside the project waits for the project to be trusted.
+            // What an administrator's file imports from outside the project waits for the project, under the rule a
+            // project file's import meets (`ProjectTrust.bounded`), as it does at the start of the session. What a read
+            // leaves out is only logged, so no folder to trust is named.
             ...(entry.scope === "managed"
               ? {
                   outward: () =>
-                    trust.trusted().pipe(Effect.map((open) => ({ open, directory: location.project.canonical }))),
+                    Effect.all([trust.trusted(), trust.bounded()]).pipe(
+                      Effect.map(([open, bounded]) => ({ open: open && bounded })),
+                    ),
                 }
               : {}),
             // An import that is already in the conversation, or that a read in flight is loading, is not loaded again.

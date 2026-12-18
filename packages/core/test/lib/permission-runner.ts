@@ -6,16 +6,20 @@ import { TestLLM } from "@orbit/ai/testing"
 import type { Permission as PermissionSchema } from "@orbit/schema/permission"
 import { Agent } from "@orbit/core/agent"
 import { Config } from "@orbit/core/config"
+import { Database } from "@orbit/core/database/database"
 import { Watcher } from "@orbit/core/filesystem/watcher"
 import { Instance } from "@orbit/core/instance"
 import { Location } from "@orbit/core/location"
+import { LocationServiceMap } from "@orbit/core/location-service-map"
 import { ManagedPolicy } from "@orbit/core/managed-policy"
 import { ManagedSettings } from "@orbit/core/managed-settings"
 import { Permission } from "@orbit/core/permission"
 import { PermissionMode } from "@orbit/core/permission/mode"
+import { ProjectTrust } from "@orbit/core/project-trust"
 import { AbsolutePath } from "@orbit/core/schema"
 import { Session } from "@orbit/core/session"
 import { Tool } from "@orbit/core/tool"
+import { WorkspaceTrust } from "@orbit/core/workspace-trust"
 import { makeGlobalNode } from "@orbit/util/effect/app-node"
 import type { LayerNode } from "@orbit/util/effect/layer-node"
 import { FSUtil } from "@orbit/util/fs-util"
@@ -144,6 +148,15 @@ export const runner = Effect.fn("runner")(function* (setup: Setup = {}) {
   }).pipe(Effect.provide(Layer.succeedContext(context)))
   const sessionID = created.id
   const inLocation = Context.get(context, Instance.Service).provide(created)
+  // The Location at `folder`, as a request that names the folder is served from it (`LocationServiceMap`).
+  const inFolder =
+    (folder: string) =>
+    <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+      effect.pipe(
+        Effect.provide(
+          Context.get(context, LocationServiceMap.Service).get(Location.Ref.make({ directory: AbsolutePath.make(folder) })),
+        ),
+      )
   const permission = yield* inLocation(Permission.Service.use(Effect.succeed))
   if (managedSettings === undefined) return yield* Effect.die(new Error("the server did not read its managed settings"))
   const managedService = managedSettings
@@ -170,8 +183,20 @@ export const runner = Effect.fn("runner")(function* (setup: Setup = {}) {
     /** Selects the session's permission mode, as a client does. */
     select: (mode: PermissionSchema.Mode) =>
       inLocation(PermissionMode.Service.use((modes) => modes.select({ sessionID, mode, source: "api" }))),
+    /**
+     * Trusts the project of the Location at `folder`, as the Location trust route (`POST /api/location/trust`) and
+     * `orb trust <folder>` do: through that Location's own `ProjectTrust`, which publishes the decision to every Location.
+     */
+    trustFolder: (folder: string, persist = true) =>
+      inFolder(folder)(ProjectTrust.Service.use((trust) => trust.grant({ persist, via: "test" }))),
+    /** Runs an effect in the Location at `folder`, as a request that names the folder is served (`LocationServiceMap`). */
+    inFolder,
     /** The server's managed layer, which `Permission` reads the managed rules from. */
     policy: Context.get(context, ManagedPolicy.Service),
+    /** The server's database, for a test that reads the rows a question left behind. */
+    database: Context.get(context, Database.Service),
+    /** The server's trust store, for a test that grants a folder without opening a Location there. */
+    workspaceTrust: Context.get(context, WorkspaceTrust.Service),
     /** The server's managed settings files, as it last read them, and the snapshot after each reload. */
     managedSettings: managedService,
     /** The test watcher, which tells the server a file changed when `watch` is set. */

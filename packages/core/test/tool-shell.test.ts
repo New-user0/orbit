@@ -4009,6 +4009,17 @@ describe("ShellTool timeouts", () => {
       return yield* Effect.fail(new Error("No shell started"))
     })
 
+    /** Waits in real time until the call has started the job of a shell. */
+    const untilJob = (shellID: string) =>
+      Effect.gen(function* () {
+        const jobs = yield* Job.Service
+        for (let attempt = 0; attempt < 500; attempt++) {
+          if (yield* jobs.get(shellID)) return
+          yield* realWait(20)
+        }
+        return yield* Effect.fail(new Error("No job started for the shell"))
+      })
+
     const start = (registry: Tool.Interface, command: string, id: string) =>
       Effect.gen(function* () {
         const settled = yield* executeTool(registry, call({ command, run_in_background: true }, id))
@@ -4145,6 +4156,9 @@ describe("ShellTool timeouts", () => {
               { startImmediately: true },
             )
             const shellID = yield* runningShell
+            // The deadline is set once the call has started the job, a moment after the shell prints, so the clock moves
+            // only after that, as in the next row.
+            yield* untilJob(shellID)
             yield* advance(100)
             expect(seen).toEqual([])
             yield* advance(25)
@@ -4173,7 +4187,11 @@ describe("ShellTool timeouts", () => {
               { startImmediately: true },
             )
             const shellID = yield* runningShell
-            yield* jobs.background(shellID)
+            // The shell is listed and prints as soon as it is spawned, a moment before the call starts its job, and a
+            // move finds no job until then. A loaded runner moved it in that moment, and the call then waited for its
+            // deadline on a clock that never moves, so the test waits for the job, and a move that finds none fails here.
+            yield* untilJob(shellID)
+            expect(yield* jobs.background(shellID)).toMatchObject({ id: shellID, status: "running" })
             const settled = yield* Fiber.join(fiber)
             expect(settled.metadata).toMatchObject({ status: "running" })
             expect(seen).toEqual([])

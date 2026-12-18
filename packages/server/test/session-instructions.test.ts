@@ -16,6 +16,7 @@ import { Agent } from "@orbit/schema/agent"
 import { Location } from "@orbit/schema/location"
 import { AbsolutePath } from "@orbit/schema/schema"
 import { FSUtil } from "@orbit/util/fs-util"
+import { shellArgument } from "@orbit/util/shell-argument"
 import { ManagedSettings } from "@orbit/core/managed-settings"
 import { LayerNode } from "@orbit/util/effect/layer-node"
 import { Global } from "@orbit/util/global"
@@ -51,6 +52,7 @@ type Preview = {
       readonly chars?: number
       readonly limit?: number
       readonly target?: string
+      readonly directory?: string
     }>
   }
   readonly initial?: string
@@ -190,6 +192,21 @@ const server = (options: { readonly trusted?: boolean; readonly instructions?: b
       get: (id: string) =>
         Effect.promise(() => handler(new Request(`http://orbit.local/api/experimental/session/${id}/instructions`))),
       preview: previewOf,
+      /** Trusts the project of the Location at `directory` through the Location trust route, as a client does. */
+      trust: (directory: string) =>
+        Effect.promise(() =>
+          handler(
+            new Request(`http://orbit.local/api/location/trust?location[directory]=${encodeURIComponent(directory)}`, {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({ trust: true }),
+            }),
+          ),
+        ).pipe(
+          Effect.flatMap((response) =>
+            Effect.promise(async () => ({ status: response.status, body: (await response.json()) as { directory?: string } })),
+          ),
+        ),
     }
   })
 
@@ -627,5 +644,76 @@ it.live("lists upper-case drive paths whatever way the location spells its drive
     for (const file of paths) expect(file).toMatch(/^[A-Z]:/)
     for (const file of preview.status.files) if (file.importedBy) expect(paths).toContain(file.importedBy)
     expect(paths).toEqual(headers(preview.initial ?? ""))
+  }).pipe(Effect.scoped),
+)
+
+// sweep-m6-a-instructions I5 (FU-M4-118, class 3, rows 1 to 4): an import whose owner folder is outside the trusted project
+// waits for that folder, and a grant of it through the Location trust route opens it at the next prompt, with no restart.
+// The project imports `~/team/rules.md`, a file of a repository of its own, which imports a file beside it: the first
+// import is the trusted project's, the second is held by `~/team`. The project's own import is the oracle (row 1).
+const team = Effect.fnUntraced(function* (s: Effect.Success<ReturnType<typeof server>>) {
+  const folder = path.join(s.home, "team")
+  yield* Effect.promise(() => fs.mkdir(path.join(folder, ".git"), { recursive: true }))
+  yield* s.write(path.join(folder, "rules.md"), "TEAM RULES MARKER\n@./style.md")
+  yield* s.write(path.join(folder, "style.md"), "TEAM STYLE MARKER")
+  yield* s.write(path.join(s.project, "inside.md"), "INSIDE MARKER")
+  yield* s.write(path.join(s.project, "ORBIT.md"), "PROJECT MARKER\n@./inside.md\n@~/team/rules.md")
+  const granted = yield* s.trust(s.project)
+  expect(granted.status).toBe(200)
+  return folder
+})
+const sent = (request: { readonly system?: unknown } | undefined) => {
+  const text = JSON.stringify(request?.system ?? "")
+  return {
+    project: text.includes("PROJECT MARKER"),
+    inside: text.includes("INSIDE MARKER"),
+    rules: text.includes("TEAM RULES MARKER"),
+    style: text.includes("TEAM STYLE MARKER"),
+  }
+}
+
+it.live("holds an import whose owner folder is not trusted, and sends it at the next prompt once the route grants that folder", () =>
+  Effect.gen(function* () {
+    const s = yield* server({ trusted: false })
+    const folder = yield* team(s)
+    const id = (yield* s.session()).id
+    expect(sent(yield* s.step(id, "first"))).toEqual({ project: true, inside: true, rules: true, style: false })
+    expect((yield* s.preview(id)).status.warnings.map((item) => [item.type, item.target, item.directory])).toEqual([
+      ["import-untrusted", path.join(folder, "style.md"), folder],
+    ])
+
+    const granted = yield* s.trust(folder)
+    expect(granted.status).toBe(200)
+    expect(granted.body.directory).toBe(folder)
+    // The update reaches the request as a later system message of the history, after the baseline.
+    const next = yield* s.step(id, "second")
+    expect(JSON.stringify({ system: next?.system, messages: next?.messages }).includes("TEAM STYLE MARKER")).toBe(true)
+    expect((yield* s.preview(id)).status.warnings).toEqual([])
+  }).pipe(Effect.scoped),
+)
+
+it.live("sends an import whose owner folder was trusted before the session in its first request", () =>
+  Effect.gen(function* () {
+    const s = yield* server({ trusted: false })
+    const folder = yield* team(s)
+    expect((yield* s.trust(folder)).status).toBe(200)
+    const id = (yield* s.session()).id
+    expect(sent(yield* s.step(id, "first"))).toEqual({ project: true, inside: true, rules: true, style: true })
+    expect((yield* s.preview(id)).status.warnings).toEqual([])
+  }).pipe(Effect.scoped),
+)
+
+// Row 3 (classes 3 and 9): the warning names the folder to trust, and the command that trusts it from any client, the
+// folder quoted for a shell (the trust advice of sweep-m6-a-session-p1). Mutation: dropping the advice, or naming a bare
+// `orb trust` that trusts the shell's own folder, fails it.
+it.live("names the owner folder and the command that trusts it in the warning of a held import", () =>
+  Effect.gen(function* () {
+    const s = yield* server({ trusted: false })
+    const folder = yield* team(s)
+    const id = (yield* s.session()).id
+    const warnings = (yield* s.preview(id)).status.warnings
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0]!.message).toContain(folder)
+    expect(warnings[0]!.message).toContain(`orb trust ${shellArgument(folder)}`)
   }).pipe(Effect.scoped),
 )

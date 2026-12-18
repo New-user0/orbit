@@ -648,6 +648,17 @@ export const layer = (options?: Options) =>
         )
       })
 
+      // Trust changes are heard from before the first load decides trust, and acted on once it is done (below): a
+      // grant that lands while that load reads, such as one for a folder whose Location is still starting, would
+      // otherwise come before anything listened and leave the config as it was decided (class 3). On the live channel,
+      // which the bus makes when it starts, so no other first subscriber of the event can take the channel this one
+      // listens on.
+      const trustChanges = yield* PubSub.sliding<void>(1)
+      const pendingTrust = yield* PubSub.subscribe(trustChanges)
+      yield* bus.subscribe([Trust.Event.Updated]).pipe(
+        Stream.runForEach(() => PubSub.publish(trustChanges, undefined)),
+        Effect.forkScoped({ startImmediately: true }),
+      )
       const initial = yield* ConfigDiscovery.discover(options)
       let sources = initial
       let restrictions = managedSettings.current().restrictions
@@ -746,7 +757,7 @@ export const layer = (options?: Options) =>
       // through this Location reloads before it answers, so the question is asked under the reload lock and answered by
       // a reload at once: whichever of the two comes second finds the decisions settled and reads nothing. A reload
       // asked for later could read files written after that answer.
-      yield* bus.subscribe(Trust.Event.Updated).pipe(
+      yield* Stream.fromSubscription(pendingTrust).pipe(
         Stream.runForEach(() =>
           reloadLock.withPermit(
             Effect.gen(function* () {

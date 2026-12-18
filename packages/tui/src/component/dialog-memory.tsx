@@ -10,6 +10,7 @@ import { useLocation } from "../context/location"
 import { useTuiPaths } from "../context/runtime"
 import { useTheme } from "../context/theme"
 import { editFile } from "../editor"
+import { DialogConfirm } from "../ui/dialog-confirm"
 import { DialogSelect, type DialogSelectOption } from "../ui/dialog-select"
 import { useDialog } from "../ui/dialog"
 import { useToast } from "../ui/toast"
@@ -20,6 +21,8 @@ import { onThisMachine } from "./dialog-agent"
 // folders. The dialog never decides a place: it posts the row's target, and opens only the path the server answers,
 // a file in the person's editor and a folder in the system's file manager (class 3). Every name, path and message the
 // server sends is drawn through `plain`, since a repository chooses its file names and an agent its id (class 9).
+// A warning that an import waits for a folder lifts from here: the server is asked which folder it would trust for the
+// warning's, and that folder alone is shown and granted (class 3).
 
 // Where the file chosen last really is, as the server answered, focused the next time the dialog opens while the process
 // runs. The place is kept rather than the row, since a user or project file that a choice made comes back as a loaded
@@ -29,7 +32,7 @@ let last: string | undefined
 type Row =
   | { readonly type: "toggle" }
   | { readonly type: "file" | "folder"; readonly target: InstructionMemoryTarget; readonly path: string }
-  | { readonly type: "warning" }
+  | { readonly type: "warning"; readonly directory?: string }
 
 const unavailable = "Unavailable: the server is not on this machine"
 
@@ -142,6 +145,8 @@ export function DialogMemory(props: {
     for (const file of value?.files ?? []) found.set(key({ type: "file", target: file.target, path: file.path }), { type: "file", target: file.target, path: file.path })
     for (const folder of value?.folders ?? [])
       found.set(key({ type: "folder", target: folder.target, path: folder.path }), { type: "folder", target: folder.target, path: folder.path })
+    for (const [index, warning] of (value?.warnings ?? []).entries())
+      found.set(key({ type: "warning" }, String(index)), { type: "warning", directory: warning.directory })
     return found
   })
 
@@ -153,7 +158,7 @@ export function DialogMemory(props: {
   }
 
   const choose = async (row: Row) => {
-    if (row.type === "warning") return
+    if (row.type === "warning") return row.directory === undefined ? undefined : trust(row.directory)
     if (row.type === "toggle") {
       const value = listing()
       if (value === undefined) return
@@ -195,6 +200,34 @@ export function DialogMemory(props: {
           : `It was chosen by $${opened.source}=${plain(process.env[opened.source] ?? "")}.`
       }`,
     })
+  }
+
+  // The folder the question names and the grant posts is the one the server resolved for the warning's folder, never the
+  // warning's own text, so what is asked, shown and granted is one folder.
+  const trust = async (directory: string) => {
+    const status = await client.api.location.trust.get({ location: { directory } }).catch((error: unknown) => {
+      toast.show({ variant: "error", message: `Could not ask about ${display(directory)}: ${plain(errorMessage(error))}` })
+      return undefined
+    })
+    if (status === undefined) return
+    const folder = status.directory
+    dialog.replace(() => (
+      <DialogConfirm
+        title="Trust the folder of an import"
+        message={`An import waits for ${plain(folder)} to be trusted. Trusting it lets Orbit read what that folder supplies, its instruction files included, from the next message on.`}
+        label={{ confirm: "Trust it" }}
+        onConfirm={() =>
+          void client.api.location.trust.update({ location: { directory: folder }, trust: true }).then(
+            (granted) =>
+              toast.show({
+                variant: "success",
+                message: granted.persistent ? `Trusted ${plain(granted.directory)}` : `Trusted ${plain(granted.directory)} until Orbit restarts`,
+              }),
+            (error: unknown) => toast.show({ variant: "error", message: `Could not trust ${plain(folder)}: ${plain(errorMessage(error))}` }),
+          )
+        }
+      />
+    ))
   }
 
   return (

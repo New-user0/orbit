@@ -64,18 +64,19 @@ export const makeLocationGroup = <LocationId extends HttpApiMiddleware.AnyId, Lo
       ),
     )
     .add(
+      // Asked without the Location middleware: a question about a folder is answered from its files and opens no
+      // Location there (class 3).
       HttpApiEndpoint.get("location.trust.get", "/api/location/trust", {
         query: LocationQuery,
         success: Trust.Status,
       })
-        .middleware(locationMiddleware)
         .annotateMerge(locationQueryOpenApi)
         .annotateMerge(
           OpenApi.annotations({
             identifier: "location.trust.get",
             summary: "Get workspace trust",
             description:
-              "Report whether the requested location's project is trusted, why, and which configuration files and directories hold something back while it is not. Never waits for a person.",
+              "Report whether the requested location's project is trusted, why, and which configuration files and directories hold something back while it is not. Never waits for a person. The folder is decided from its files alone: no location is opened there, so asking adds no project and runs nothing in the folder. A name that is not a folder on the disk is refused with an invalid-request error.",
           }),
         ),
     )
@@ -93,14 +94,13 @@ export const makeLocationGroup = <LocationId extends HttpApiMiddleware.AnyId, Lo
         }),
         success: Trust.Status,
       })
-        .middleware(locationMiddleware)
         .annotateMerge(locationQueryOpenApi)
         .annotateMerge(
           OpenApi.annotations({
             identifier: "location.trust.update",
             summary: "Update workspace trust",
             description:
-              "Trust or stop trusting the requested location's project. Trust belongs to the project's root folder, so its linked worktrees share it. Granting or revoking reloads the configuration of every open location it concerns, which reads the project's configuration or stops reading it, and publishes trust.updated.",
+              "Trust or stop trusting the requested location's project. Trust belongs to the project's root folder, so its linked worktrees share it. Granting or revoking reloads the configuration of every open location it concerns, which reads the project's configuration or stops reading it, and publishes trust.updated. The folder is decided from its files alone and only the grant is recorded: no location is opened there, so the folder is not added to the projects until it is opened. A name that is not a folder on the disk is refused with an invalid-request error.",
           }),
         ),
     )

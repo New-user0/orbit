@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
-import { DateTime, Deferred, Effect, Layer, Logger } from "effect"
+import { DateTime, Deferred, Effect, Fiber, Layer, Logger, Schedule } from "effect"
 import { CompatNames } from "@orbit/compat/names"
 import { Agent } from "@orbit/core/agent"
 import { FileLedger } from "@orbit/core/file-ledger"
@@ -10,8 +10,10 @@ import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
 import { LayerNode } from "@orbit/util/effect/layer-node"
 import { Config } from "@orbit/core/config"
 import { Database } from "@orbit/core/database/database"
+import { EventTable } from "@orbit/core/event/sql"
 import { Bus } from "@orbit/core/bus"
 import { FSUtil } from "@orbit/util/fs-util"
+import { AppProcess } from "@orbit/util/process"
 import { TAG } from "@orbit/util/reminder-text"
 import { Global } from "@orbit/util/global"
 import { Image } from "@orbit/core/image"
@@ -20,6 +22,8 @@ import { FileAccess } from "@orbit/core/file-access"
 import { Model } from "@orbit/core/model"
 import { Permission } from "@orbit/core/permission"
 import { Project } from "@orbit/core/project"
+import { ProjectTable } from "@orbit/core/project/sql"
+import { WorktreeTable } from "@orbit/core/worktree/sql"
 import { ProjectTrust } from "@orbit/core/project-trust"
 import { Provider } from "@orbit/core/provider"
 import { ReadTool } from "@orbit/core/tool/plugin/read"
@@ -38,6 +42,7 @@ import { SessionStore } from "@orbit/core/session/store"
 import { Session } from "@orbit/core/session"
 import { LocationServiceMap } from "@orbit/core/location-service-map"
 import { createSession } from "./fixture/untrusted-session"
+import { git, repository } from "./fixture/git"
 import { toLLMMessages } from "@orbit/core/session/runner/to-llm-message"
 import { PluginHooks } from "@orbit/core/plugin/hooks"
 import { Tool } from "@orbit/core/tool"
@@ -49,6 +54,7 @@ import { Document, Info } from "@orbit/schema/config"
 import { scriptedMarkdown } from "./fixture/front-matter"
 import { location, tempLocationLayer } from "./fixture/location"
 import { canLinkFile } from "./fixture/symlink"
+import { shortPath } from "./fixture/short-name"
 import { makePdf } from "./lib/pdf"
 import { tmpdir, tmpdirScoped } from "./fixture/tmpdir"
 import { makeLocationNode } from "@orbit/util/effect/app-node"
@@ -1194,6 +1200,38 @@ describe("SessionInstructions follows @imports in the files it injects", () => {
         expect(text).not.toContain("TOP SECRET MARKER")
       }),
     )
+
+    // An import that is a link to a link outside the project that leads back into it is refused where it leaves the
+    // project (`ProjectTrust.reach`), the stricter answer, in each loader a read reaches: a nested instruction file's
+    // imports (`SessionInstructions`) and a waiting rule's, which the read hands over (`InstructionTriggers`). The plain
+    // import inside, and the rule itself, are the controls.
+    ;(canLinkFile ? harness.live : harness.live.skip)(`skips an import that is a link out of the project and back in, in ${name}`, () =>
+      Effect.gen(function* () {
+        const dir = (yield* Location.Service).directory
+        const hop = path.join(path.dirname(dir), `hop-${path.basename(dir)}.md`)
+        yield* Effect.addFinalizer(() => Effect.promise(() => fs.rm(hop, { force: true })))
+        yield* nested(dir, "AGENTS.md", "sub @./back.md @./inside.md")
+        const rules = path.resolve(dir, "sub", ".orbit", "rules")
+        yield* mkdir(rules)
+        yield* writeAgents(path.resolve(rules, "waits.md"), "---\npaths: '*.txt'\n---\nRULE MARKER @../../rule-back.md")
+        yield* writeAgents(path.resolve(dir, "sub", "back-target.md"), "BACK SECRET MARKER")
+        yield* writeAgents(path.resolve(dir, "sub", "inside.md"), "INSIDE MARKER")
+        yield* Effect.promise(async () => {
+          await fs.symlink(path.resolve(dir, "sub", "back-target.md"), hop)
+          await fs.symlink(hop, path.resolve(dir, "sub", "back.md"))
+          await fs.symlink(hop, path.resolve(dir, "sub", "rule-back.md"))
+        })
+        const registry = yield* Tool.Service
+        const sessionID = yield* sessionIn(dir)
+
+        yield* executeTool(registry, readCall(sessionID, "call-sub", "sub/file.txt"))
+
+        const text = (yield* synthetics(sessionID)).map((message) => message.text).join("\n")
+        expect(text).toContain("INSIDE MARKER")
+        expect(text).toContain("RULE MARKER")
+        expect(text).not.toContain("BACK SECRET MARKER")
+      }),
+    )
   }
 
   watched.live("never opens an import that instructions_exclude names", () =>
@@ -1367,6 +1405,89 @@ describe("SessionInstructions keeps a project at the home folder from opening th
       }),
     )
   }
+})
+
+// sweep-m6-a-instructions I1 (FU-M4-44, class 1, row 14): a session started at a filesystem root. The root is the real one
+// of the drive (or `/`) that holds the test's temporary folder, so no root is made and no privilege is needed: a drive made
+// with `subst` is not a root to Orbit, which trusts the folder behind it (`WorkspaceTrust` names the native path). A root
+// is never trusted for good, so nothing below it loads until a person trusts it for the session, and then the nested file
+// and its import load. A session below the root, in a project at the root trusted for the session, is bounded by its own
+// folder: the nested file there imports a file beside it and not one elsewhere under the root. Only booleans are
+// asserted, because the walk up from the temporary folder passes through folders of the machine. Mutation: `importRoots`
+// treating a root as persistent opens the root to the import from below it, and fails the second row.
+describe("SessionInstructions at a filesystem root", () => {
+  const atRoot = (place: (tmp: string, root: string) => { directory: string; project: string }) =>
+    testEffect(
+      Layer.unwrap(
+        Effect.acquireRelease(
+          Effect.promise(() => tmpdir()),
+          (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]()),
+        ).pipe(
+          Effect.map((tmp) =>
+            sessionLayer(Config.testLayer(), false, undefined, {
+              home: path.join(tmp.path, "home"),
+              ...place(tmp.path, path.parse(tmp.path).root),
+            }),
+          ),
+        ),
+      ),
+    )
+  const grant = (granted: boolean) =>
+    Effect.gen(function* () {
+      const trust = yield* ProjectTrust.Service
+      if (granted) yield* trust.grant({ persist: true, via: "test" })
+      const status = yield* trust.status()
+      expect({ trusted: status.trusted, persistent: status.persistent }).toEqual({ trusted: granted, persistent: false })
+    })
+
+  for (const granted of [false, true]) {
+    const root = atRoot((_, root) => ({ directory: root, project: root }))
+    root.live(`with the session at a filesystem root, a nested file and its import load only once the root is trusted (${granted ? "trusted for the session" : "not trusted"})`, () =>
+      Effect.gen(function* () {
+        const dir = (yield* Location.Service).directory
+        expect(path.dirname(dir)).toBe(dir)
+        yield* grant(granted)
+        const tmp = path.dirname((yield* Global.Service).home)
+        const folder = path.join(tmp, "nested")
+        yield* nested(folder, "AGENTS.md", "ROOT NESTED MARKER\n@./notes.md")
+        yield* writeAgents(path.join(folder, "sub", "notes.md"), "ROOT IMPORT MARKER")
+        const registry = yield* Tool.Service
+        const sessionID = yield* sessionIn(dir)
+
+        yield* executeTool(registry, readCall(sessionID, "call-nested", path.join(folder, "sub", "file.txt")))
+
+        const text = (yield* synthetics(sessionID)).map((message) => message.text).join("\n")
+        expect({ nested: text.includes("ROOT NESTED MARKER"), imported: text.includes("ROOT IMPORT MARKER") }).toEqual({
+          nested: granted,
+          imported: granted,
+        })
+      }),
+    )
+  }
+
+  const below = atRoot((tmp, root) => ({ directory: path.join(tmp, "x"), project: root }))
+  below.live("with the session below a root project trusted for the session, an import from elsewhere under the root is left out", () =>
+    Effect.gen(function* () {
+      yield* grant(true)
+      const dir = (yield* Location.Service).directory
+      yield* mkdir(dir)
+      const elsewhere = path.join(path.dirname(dir), "elsewhere.md")
+      yield* writeAgents(elsewhere, "ROOT FILE MARKER")
+      yield* nested(dir, "AGENTS.md", `BELOW NESTED MARKER\n@${elsewhere.replaceAll("\\", "/")}\n@../../elsewhere.md\n@./notes.md`)
+      yield* writeAgents(path.join(dir, "sub", "notes.md"), "BELOW IMPORT MARKER")
+      const registry = yield* Tool.Service
+      const sessionID = yield* sessionIn(dir)
+
+      yield* executeTool(registry, readCall(sessionID, "call-below", "sub/file.txt"))
+
+      const text = (yield* synthetics(sessionID)).map((message) => message.text).join("\n")
+      expect({
+        nested: text.includes("BELOW NESTED MARKER"),
+        imported: text.includes("BELOW IMPORT MARKER"),
+        elsewhere: text.includes("ROOT FILE MARKER"),
+      }).toEqual({ nested: true, imported: true, elsewhere: false })
+    }),
+  )
 })
 
 // The files that a read brings are found by `InstructionTriggers`: the folders below the folder the session started in,
@@ -1682,6 +1803,215 @@ describe("InstructionTriggers", () => {
       expect(yield* synthetics(sessionID)).toHaveLength(0)
       yield* executeTool(registry, readCall(sessionID, "call-3", "sub"))
       expect((yield* synthetics(sessionID)).map((message) => message.metadata)).toEqual([{ instruction: { paths: [sub] } }])
+    }),
+  )
+})
+
+// sweep-m6-a-instructions (FU-M4-130, class 3), supporting: a read can hand the session an administrator's file as well
+// as the start of the session does, and what it imports from outside the project is held by the project's whole rule
+// there too: trusted, and bounded (`ProjectTrust.bounded`). A home project trusted for the session leaves it closed to a
+// session below it; a project trusted for good opens it (the control), and the same project not trusted yet leaves it
+// closed. Mutations: answering the managed file's `outward` in `SessionInstructions` with `trusted()` alone sends the
+// import in the first row; answering it with `bounded()` alone sends it in the last.
+describe("SessionInstructions holds an administrator's import from outside to the project's rule", () => {
+  const rows = [
+    {
+      name: "with the session below a home project trusted for the session, leaves out",
+      harness: placed((home) => path.join(home, "Downloads", "x"), false),
+      granted: true,
+      persistent: false,
+    },
+    {
+      name: "with a project trusted for good, sends",
+      harness: placed((home) => path.join(home, "repo"), false, (home) => path.join(home, "repo")),
+      granted: true,
+      persistent: true,
+    },
+    {
+      name: "with a project that can be trusted for good and is not yet, leaves out",
+      harness: placed((home) => path.join(home, "repo"), false, (home) => path.join(home, "repo")),
+      granted: false,
+      persistent: true,
+    },
+  ]
+  for (const row of rows)
+    row.harness.live(`${row.name} the import from outside of an administrator's file`, () =>
+      Effect.gen(function* () {
+        const trust = yield* ProjectTrust.Service
+        const status = row.granted ? yield* trust.grant({ persist: true, via: "test" }) : yield* trust.status()
+        expect({ trusted: status.trusted, persistent: status.persistent }).toEqual({
+          trusted: row.granted,
+          persistent: row.persistent,
+        })
+        const dir = (yield* Location.Service).directory
+        yield* mkdir(dir)
+        const outside = (yield* tmpdirScoped()).path
+        const elsewhere = path.join(outside, "elsewhere.md")
+        const managed = path.join(outside, "managed", "ORBIT.md")
+        yield* mkdir(path.dirname(managed))
+        yield* writeAgents(elsewhere, "ELSEWHERE MARKER")
+        yield* writeAgents(managed, `POLICY MARKER\n@${elsewhere.replaceAll("\\", "/")}`)
+        const instructions = yield* SessionInstructions.Service
+        const sessionID = yield* sessionIn(dir)
+
+        yield* instructions.load({ sessionID, entries: [{ path: managed, scope: "managed" }] })
+
+        const text = (yield* synthetics(sessionID)).map((message) => message.text).join("\n")
+        expect({ policy: text.includes("POLICY MARKER"), elsewhere: text.includes("ELSEWHERE MARKER") }).toEqual({
+          policy: true,
+          elsewhere: row.granted && row.persistent,
+        })
+      }),
+    )
+})
+
+// sweep-m6-a-instructions I3 (FU-M4-46, class 4, row 13): the folder the session started in bounds the nested files by its
+// real path, whatever spelling the read hands over. The start folder's own file is the baseline's, so a read of a file
+// in it, a listing of it, or a read of a nested folder's own instruction file brings nothing, in another case, with a
+// doubled separator or by its 8.3 short name; a file one level down still brings the file of its folder (the control of
+// each spelling). The same spelling is the oracle. Mutations: `real === root`, `folder !== root` or `item.real !== real`
+// back in `InstructionTriggers.walk`, one at a time, fails the listing, the top file or the nested file's own read in the
+// other case.
+describe("InstructionTriggers bounds the started folder by its real path, whatever the read's spelling", () => {
+  const started = placed((home) => path.join(home, "Repo Folder"))
+  started.live("brings no file of the started folder for another spelling of it, and the nested file one level down", () =>
+    Effect.gen(function* () {
+      const dir = (yield* Location.Service).directory
+      yield* mkdir(dir)
+      yield* writeAgents(path.join(dir, "AGENTS.md"), "ROOT MARKER")
+      yield* writeAgents(path.join(dir, "top.txt"), "top")
+      yield* nested(dir, "AGENTS.md", "SUB MARKER")
+      const short = shortPath(dir)
+      const spellings = [
+        { name: "the same spelling", folder: dir },
+        { name: "a trailing separator", folder: `${dir}${path.sep}` },
+        ...(process.platform === "win32"
+          ? [
+              { name: "another case", folder: dir.toUpperCase() },
+              { name: "another case with a trailing separator", folder: `${dir.toLowerCase()}${path.sep}` },
+            ]
+          : []),
+        ...(short !== undefined && short !== dir ? [{ name: "its 8.3 short name", folder: short }] : []),
+      ]
+      expect(spellings.length).toBeGreaterThanOrEqual(process.platform === "win32" ? 4 : 2)
+      const registry = yield* Tool.Service
+      for (const spelling of spellings) {
+        const sessionID = yield* sessionIn(dir)
+        const at = (...parts: string[]) => `${spelling.folder}${path.sep}${parts.join(path.sep)}`
+        yield* executeTool(registry, readCall(sessionID, "call-top", at("top.txt")))
+        yield* executeTool(registry, readCall(sessionID, "call-list", spelling.folder))
+        yield* executeTool(registry, readCall(sessionID, "call-own", at("sub", "AGENTS.md")))
+        expect({ spelling: spelling.name, texts: (yield* synthetics(sessionID)).map((message) => message.text) }).toEqual({
+          spelling: spelling.name,
+          texts: [],
+        })
+        yield* executeTool(registry, readCall(sessionID, "call-sub", at("sub", "file.txt")))
+        const texts = (yield* synthetics(sessionID)).map((message) => message.text)
+        expect({ spelling: spelling.name, count: texts.length, sub: texts.join("\n").includes("SUB MARKER") }).toEqual({
+          spelling: spelling.name,
+          count: 1,
+          sub: true,
+        })
+        expect(texts.join("\n")).not.toContain("ROOT MARKER")
+      }
+    }),
+  )
+
+  // Supporting row: the read tool re-anchors every target under the Location's own spelling (`FileAccess.resolve`), and
+  // a compaction's rehydration resolves through it as well, so today no production caller hands the triggers another
+  // spelling (FU-M4-46: "safe today"). The triggers themselves must not depend on that: the same spellings handed to
+  // `touched` directly bring nothing of the started folder, and the file one level down still brings hers.
+  started.live("brings no file of the started folder when the triggers are handed another spelling of it directly", () =>
+    Effect.gen(function* () {
+      const dir = (yield* Location.Service).directory
+      yield* mkdir(dir)
+      yield* writeAgents(path.join(dir, "AGENTS.md"), "ROOT MARKER")
+      yield* writeAgents(path.join(dir, "top.txt"), "top")
+      yield* nested(dir, "AGENTS.md", "SUB MARKER")
+      const short = shortPath(dir)
+      const spellings = [
+        { name: "the same spelling", folder: dir },
+        { name: "a trailing separator", folder: `${dir}${path.sep}` },
+        ...(process.platform === "win32"
+          ? [
+              { name: "another case", folder: dir.toUpperCase() },
+              { name: "another case with a trailing separator", folder: `${dir.toLowerCase()}${path.sep}` },
+            ]
+          : []),
+        ...(short !== undefined && short !== dir ? [{ name: "its 8.3 short name", folder: short }] : []),
+      ]
+      const triggers = yield* InstructionTriggers.Service
+      for (const spelling of spellings) {
+        const sessionID = yield* sessionIn(dir)
+        const at = (...parts: string[]) => `${spelling.folder}${path.sep}${parts.join(path.sep)}`
+        yield* triggers.touched({ sessionID, targets: [{ path: at("top.txt") }] })
+        yield* triggers.touched({ sessionID, targets: [{ path: spelling.folder, listing: true }] })
+        yield* triggers.touched({ sessionID, targets: [{ path: at("sub", "AGENTS.md") }] })
+        expect({ spelling: spelling.name, texts: (yield* synthetics(sessionID)).map((message) => message.text) }).toEqual({
+          spelling: spelling.name,
+          texts: [],
+        })
+        yield* triggers.touched({ sessionID, targets: [{ path: at("sub", "file.txt") }] })
+        const texts = (yield* synthetics(sessionID)).map((message) => message.text)
+        expect({ spelling: spelling.name, count: texts.length, sub: texts.join("\n").includes("SUB MARKER") }).toEqual({
+          spelling: spelling.name,
+          count: 1,
+          sub: true,
+        })
+        expect(texts.join("\n")).not.toContain("ROOT MARKER")
+      }
+    }),
+  )
+
+  // Supporting, for the compares of the walk that the rows above cannot reach, since both sides there come from one
+  // spelling: the started folder itself, touched as a file, brings no rule that matches it, and a rule is not brought
+  // back by a read of its own file, when the touch spells them in another case. A read of the file being read as a
+  // nested instruction file is the other compare: the rule rows' filter drops it as well. Windows tells no case apart, so
+  // the case rows run there; elsewhere the same spelling is the control. A read of another file below shows both rules
+  // apply (the control). Mutations: `real === root` or `entry.path !== real` back in `InstructionTriggers.walk` each
+  // bring a marker.
+  started.live("brings nothing for the started folder itself or the file being read, in another case", () =>
+    Effect.gen(function* () {
+      const dir = (yield* Location.Service).directory
+      const home = path.dirname(dir)
+      // A rule matched from the folder above the started one, so that a pattern can match the started folder itself.
+      const top = path.join(dir, ".orbit", "rules", "top.md")
+      const rule = path.join(dir, "notes", "rule.md")
+      yield* mkdir(path.dirname(top))
+      yield* mkdir(path.dirname(rule))
+      yield* writeAgents(top, "TOP RULE MARKER")
+      yield* writeAgents(rule, "SELF RULE MARKER")
+      yield* writeAgents(path.join(dir, "notes", "other.md"), "other")
+      yield* nested(dir, "AGENTS.md", "SUB MARKER")
+      const discovery = yield* InstructionDiscovery.Service
+      yield* discovery.transform((editor) => {
+        for (const [file, base] of [
+          [top, home],
+          [rule, dir],
+        ])
+          editor.conditional(
+            new InstructionDiscovery.ConditionalRule({
+              path: AbsolutePath.make(file),
+              patterns: ["*"],
+              base: AbsolutePath.make(base),
+              scope: "project",
+            }),
+          )
+      })
+      const cased = (file: string) => (process.platform === "win32" ? file.toUpperCase() : file)
+      const triggers = yield* InstructionTriggers.Service
+      const touch = Effect.fnUntraced(function* (target: string) {
+        const sessionID = yield* sessionIn(dir)
+        yield* triggers.touched({ sessionID, targets: [{ path: target }] })
+        return (yield* synthetics(sessionID)).map((message) => message.text).join("\n")
+      })
+      expect(yield* touch(cased(dir))).toBe("")
+      expect(yield* touch(path.join(dir, "sub", process.platform === "win32" ? "agents.md" : "AGENTS.md"))).not.toContain(
+        "SUB MARKER",
+      )
+      expect(yield* touch(cased(rule))).not.toContain("SELF RULE MARKER")
+      const other = yield* touch(path.join(dir, "notes", "other.md"))
+      expect({ top: other.includes("TOP RULE MARKER"), self: other.includes("SELF RULE MARKER") }).toEqual({ top: true, self: true })
     }),
   )
 })
@@ -2695,6 +3025,529 @@ describe("permissions-3-p2: instruction imports and Read rules (D8)", () => {
         yield* s.push(calls({ id: "file", name: "Read", input: { file_path: "proj/file.txt" } }), done())
         yield* s.prompt("read it")
         expect(requestText((yield* s.requests)[1])).toContain("SSH CONFIG MARKER")
+      }),
+    CORE_STALL_LIMIT,
+  )
+})
+
+// sweep-m6-a-instructions I2 (FU-M1-023, class 8, row 15): the `instructions` config key is declared and classified but not
+// read, as the reference has no such key. A person's global config and a trusted project's config each name a marker
+// file outside the project, by a relative path and by `~`; the project's own instruction file is the control, and
+// reaches the request. Mutation: wiring the key into the walk without the real-path guard sends the markers.
+describe("sweep-m6-a-instructions: the instructions config key stays dormant", () => {
+  const live = testEffect(Layer.empty)
+
+  live.live(
+    "sends no file that the instructions key names, in the global config or a trusted project's",
+    () =>
+      Effect.gen(function* () {
+        const s = yield* runner({
+          user: { instructions: ["../outside/global.md", "~/notes/global.md"] },
+          project: { instructions: ["../outside/project.md", "~/notes/project.md", "notes.md"] },
+          files: {
+            "outside/global.md": "GLOBAL KEY MARKER\n",
+            "outside/project.md": "PROJECT KEY MARKER\n",
+            "home/notes/global.md": "GLOBAL HOME KEY MARKER\n",
+            "home/notes/project.md": "PROJECT HOME KEY MARKER\n",
+            "repo/notes.md": "INSIDE KEY MARKER\n",
+            "repo/AGENTS.md": "PROJECT FILE MARKER\n",
+          },
+        })
+        yield* s.push(done())
+        yield* s.prompt("hello")
+        const text = requestText((yield* s.requests)[0])
+        expect(text).toContain("PROJECT FILE MARKER")
+        for (const marker of ["GLOBAL KEY MARKER", "PROJECT KEY MARKER", "GLOBAL HOME KEY MARKER", "PROJECT HOME KEY MARKER", "INSIDE KEY MARKER"])
+          expect({ marker, sent: text.includes(marker) }).toEqual({ marker, sent: false })
+      }),
+    CORE_STALL_LIMIT,
+  )
+})
+
+// sweep-m6-a-instructions I9 (FU-M4-220, classes 1, 3 and 4, rows 16 to 18): the walk above a trusted project is the
+// reference's (owner, 29 Nov: "Q4,Q8 do as refrence does"). The project `inner` sits in `home/a/b`, below the home folder.
+// `b/AGENTS.md` and `b/ORBIT.local.md` are links to marker files outside every folder of the walk; `a/AGENTS.md` is a plain
+// file that imports a file beside it. Untrusted, no step runs and neither linked target is read (row 17). Trusted, both
+// linked markers reach the request with no "skipped" warning (row 16), while the import in `a/AGENTS.md` waits for `a`
+// to be trusted and arrives at the next prompt once it is (row 18). Mutations: asking `outward(real)` for a linked walk
+// file above the project fails row 16; dropping `reachable` from the walk fails row 17.
+describe("sweep-m6-a-instructions: instruction files above a trusted project follow their links", () => {
+  const live = testEffect(Layer.empty)
+  const reads: string[] = []
+  const recording = Layer.effect(
+    FSUtil.Service,
+    FSUtil.Service.pipe(
+      Effect.map((fs) =>
+        FSUtil.Service.of({
+          ...fs,
+          isFile: (target) => (reads.push(target), fs.isFile(target)),
+          readFileStringSafe: (target) => (reads.push(target), fs.readFileStringSafe(target)),
+          readFileString: (target) => (reads.push(target), fs.readFileString(target)),
+        }),
+      ),
+    ),
+  ).pipe(Layer.provide(LayerNode.compile(FSUtil.node)))
+  const setup = {
+    home: "home",
+    directory: "home/a/b/inner",
+    files: {
+      "elsewhere/agents.md": "LINKED AGENTS MARKER\n",
+      "elsewhere/local.md": "LINKED LOCAL MARKER\n",
+      "home/a/AGENTS.md": "OUTER FILE MARKER\n@./team.md\n",
+      "home/a/team.md": "OUTER IMPORT MARKER\n",
+      "home/a/b/inner/AGENTS.md": "INNER FILE MARKER\n",
+    },
+    links: { "home/a/b/AGENTS.md": "elsewhere/agents.md", "home/a/b/ORBIT.local.md": "elsewhere/local.md" },
+    replace: [
+      WorkspaceTrust.node.replace(WorkspaceTrust.configured({ implicit: false })),
+      FSUtil.node.replace(recording),
+    ],
+  }
+  const key = (file: string) => (process.platform === "win32" ? path.resolve(file).toLowerCase() : path.resolve(file))
+  const touched = (root: string) =>
+    reads.filter((file) => key(file).startsWith(key(path.join(root, "elsewhere")) + path.sep)).length
+
+  ;(canLinkFile ? live.live : live.live.skip)(
+    "reads no linked file above a project that is not trusted, and runs no step",
+    () =>
+      Effect.gen(function* () {
+        reads.length = 0
+        const s = yield* runner(setup)
+        yield* s.push(done())
+        yield* Effect.exit(s.prompt("hello"))
+        const text = (yield* s.requests).map(requestText).join("\n")
+        expect({ agents: text.includes("LINKED AGENTS MARKER"), local: text.includes("LINKED LOCAL MARKER") }).toEqual({
+          agents: false,
+          local: false,
+        })
+        expect(touched(s.root)).toBe(0)
+      }),
+    CORE_STALL_LIMIT,
+  )
+
+  ;(canLinkFile ? live.live : live.live.skip)(
+    "sends the files that links above a trusted project lead to, and holds an import there until its folder is trusted",
+    () =>
+      Effect.gen(function* () {
+        reads.length = 0
+        const s = yield* runner(setup)
+        yield* s.inLocation(
+          Effect.gen(function* () {
+            const trust = yield* ProjectTrust.Service
+            yield* trust.grant({ persist: true, via: "test" })
+            expect(yield* trust.trusted()).toBe(true)
+          }),
+        )
+        const warnings = s.inLocation(
+          Effect.gen(function* () {
+            const discovery = yield* InstructionDiscovery.Service
+            return (yield* discovery.warnings()).map((item) => ({
+              kind: item.kind,
+              path: String(item.path),
+              ...(item.kind === "import" ? { directory: String(item.directory) } : {}),
+            }))
+          }),
+        )
+        yield* s.push(done("first"))
+        yield* s.prompt("first")
+        const first = requestText((yield* s.requests).at(-1))
+        expect({
+          inner: first.includes("INNER FILE MARKER"),
+          agents: first.includes("LINKED AGENTS MARKER"),
+          local: first.includes("LINKED LOCAL MARKER"),
+          outer: first.includes("OUTER FILE MARKER"),
+          imported: first.includes("OUTER IMPORT MARKER"),
+        }).toEqual({ inner: true, agents: true, local: true, outer: true, imported: false })
+        const outer = path.join(s.root, "home", "a")
+        expect(yield* warnings).toEqual([
+          { kind: "import", path: path.join(outer, "AGENTS.md"), directory: outer },
+        ])
+
+        yield* s.trustFolder(outer)
+        yield* s.inLocation(
+          Effect.gen(function* () {
+            const discovery = yield* InstructionDiscovery.Service
+            yield* discovery.list().pipe(
+              Effect.repeat({
+                until: (files) => Array.isArray(files) && files.some((file) => path.basename(file.path) === "team.md"),
+                schedule: Schedule.spaced("20 millis"),
+              }),
+              Effect.timeout("20 seconds"),
+            )
+          }),
+        )
+        yield* s.push(done("second"))
+        yield* s.prompt("second")
+        expect(requestText((yield* s.requests).at(-1))).toContain("OUTER IMPORT MARKER")
+        expect(yield* warnings).toEqual([])
+      }),
+    CORE_STALL_LIMIT,
+  )
+})
+
+// sweep-m6-a-instructions I7 and the owner of a linked worktree (FU-M4-118, classes 3 and 7, rows 4 and 5). The project
+// file imports `~/team/rules.md`, a file of a folder outside the project, which imports a file beside it. The trusted
+// project lets its own file's import out, and the team file's import waits for the team folder (rule A). The project is
+// trusted and the team folder is granted as the Location trust route (`POST /api/location/trust`) and `orb trust <folder>`
+// grant it: through the `ProjectTrust` of a Location at that folder, served by the server's `LocationServiceMap`.
+describe("sweep-m6-a-instructions: an outside owner's grant through the Location route opens its import", () => {
+  const live = testEffect(Layer.empty)
+  const team = (root: string) => path.join(root, "home", "team")
+  const files = {
+    "repo/AGENTS.md": "ROOT FILE MARKER\n@~/team/rules.md\n",
+    "repo/packages/core/AGENTS.md": "PACKAGE FILE MARKER\n",
+    "repo/packages/other/AGENTS.md": "OTHER FILE MARKER\n",
+    "home/team/rules.md": "TEAM RULES MARKER\n@./style.md\n",
+    "home/team/style.md": "TEAM STYLE MARKER\n",
+  }
+  const untrusted = WorkspaceTrust.node.replace(WorkspaceTrust.configured({ implicit: false }))
+  const grantProject = Effect.gen(function* () {
+    const trust = yield* ProjectTrust.Service
+    yield* trust.grant({ persist: true, via: "test" })
+  })
+  const listed = (file: string) =>
+    Effect.gen(function* () {
+      const discovery = yield* InstructionDiscovery.Service
+      const files = yield* discovery.list()
+      return Array.isArray(files) && files.some((item) => path.basename(item.path) === file)
+    })
+  const until = <E, R>(check: Effect.Effect<boolean, E, R>) =>
+    check.pipe(
+      Effect.repeat({ until: (found) => found, schedule: Schedule.spaced("20 millis") }),
+      Effect.timeout("20 seconds"),
+    )
+
+  // I7 (row 5), forced: a pass of the instruction files is held at a latch after it decided the team folder's import (the
+  // walk reads the repository's file, and so decides the import, before the package's file, where the latch is). The
+  // team folder is granted through the route while the pass is held, then the latch is released. The pass in flight
+  // finishes with the import closed; the refresh the grant asked for runs after it, so the next prompt carries the import.
+  // A Location whose first pass starts after the grant sees the import in that pass (the second half). Mutation: dropping
+  // the instruction plugin's refresh on `Trust.Event.Updated` leaves the import out of the next prompt.
+  live.live(
+    "a grant of the import's owner that lands while a pass is held is not lost, and one before a first pass is seen by it",
+    () =>
+      Effect.gen(function* () {
+        const latch = { armed: false, file: "", reached: yield* Deferred.make<void>(), release: yield* Deferred.make<void>() }
+        const held = Layer.effect(
+          FSUtil.Service,
+          FSUtil.Service.pipe(
+            Effect.map((real) =>
+              FSUtil.Service.of({
+                ...real,
+                readFileStringSafe: (target) =>
+                  latch.armed && path.resolve(target).toLowerCase() === latch.file.toLowerCase()
+                    ? Effect.sync(() => void (latch.armed = false)).pipe(
+                        Effect.andThen(Deferred.succeed(latch.reached, undefined)),
+                        Effect.andThen(Deferred.await(latch.release)),
+                        Effect.andThen(real.readFileStringSafe(target)),
+                      )
+                    : real.readFileStringSafe(target),
+              }),
+            ),
+          ),
+        ).pipe(Layer.provide(LayerNode.compile(FSUtil.node)))
+        const s = yield* runner({
+          home: "home",
+          directory: "repo/packages/core",
+          files,
+          replace: [untrusted, FSUtil.node.replace(held)],
+        })
+        latch.file = path.resolve(s.root, "repo", "packages", "core", "AGENTS.md")
+        yield* s.inLocation(grantProject)
+        yield* s.inLocation(until(listed("AGENTS.md")))
+        yield* s.push(done("first"))
+        yield* s.prompt("first")
+        const first = requestText((yield* s.requests).at(-1))
+        expect({ rules: first.includes("TEAM RULES MARKER"), style: first.includes("TEAM STYLE MARKER") }).toEqual({
+          rules: true,
+          style: false,
+        })
+
+        latch.armed = true
+        const pass = yield* s.inLocation(
+          Effect.gen(function* () {
+            const discovery = yield* InstructionDiscovery.Service
+            return yield* discovery.rescan().pipe(Effect.forkScoped)
+          }),
+        )
+        yield* Deferred.await(latch.reached).pipe(Effect.timeout("10 seconds"))
+        yield* s.trustFolder(team(s.root))
+        yield* Deferred.succeed(latch.release, undefined)
+        yield* Fiber.join(pass)
+        yield* s.inLocation(until(listed("style.md")))
+        yield* s.push(done("second"))
+        yield* s.prompt("second")
+        const second = requestText((yield* s.requests).at(-1))
+        expect({ rules: second.includes("TEAM RULES MARKER"), style: second.includes("TEAM STYLE MARKER") }).toEqual({
+          rules: true,
+          style: true,
+        })
+
+        // A Location whose instruction plugin first runs after both grants.
+        expect(yield* s.inFolder(path.join(s.root, "repo", "packages", "other"))(until(listed("style.md")))).toBe(true)
+      }),
+    CORE_STALL_LIMIT,
+  )
+
+  // Row 4 for a linked worktree (class 3): `~/team` is a linked worktree of `~/team-main`, and the import of its file waits
+  // for it. A grant of either folder through the route trusts the main checkout, the canonical folder a Location there is
+  // decided by, and so the held import's warning names the main checkout and the grant of the worktree opens it.
+  // Mutation: deciding the holder by the nearest folder that holds `.git` (the worktree's own folder) names the worktree
+  // and keeps the import held after the grant.
+  live.live(
+    "a grant of a linked worktree that holds an import opens it, and its warning names the main checkout",
+    () =>
+      Effect.gen(function* () {
+        const s = yield* runner({
+          home: "home",
+          files: { "repo/AGENTS.md": "ROOT FILE MARKER\n@~/team/rules.md\n" },
+          replace: [untrusted],
+        })
+        const main = path.join(s.root, "home", "team-main")
+        yield* repository(main)
+        yield* Effect.promise(async () => {
+          await git(main, "worktree", "add", "--detach", team(s.root))
+          await fs.writeFile(path.join(team(s.root), "rules.md"), "TEAM RULES MARKER\n@./style.md\n")
+          await fs.writeFile(path.join(team(s.root), "style.md"), "TEAM STYLE MARKER\n")
+        })
+        yield* s.inLocation(grantProject)
+        const warnings = s.inLocation(
+          Effect.gen(function* () {
+            const discovery = yield* InstructionDiscovery.Service
+            return (yield* discovery.warnings()).flatMap((item) =>
+              item.kind === "import" ? [String(item.directory).toLowerCase()] : [],
+            )
+          }),
+        )
+        yield* until(warnings.pipe(Effect.map((found) => found.length > 0)))
+        const named = yield* warnings
+
+        yield* s.trustFolder(team(s.root))
+        yield* s.inLocation(until(listed("style.md")))
+        yield* s.push(done("after"))
+        yield* s.prompt("after")
+        expect(requestText((yield* s.requests).at(-1))).toContain("TEAM STYLE MARKER")
+        expect(yield* warnings).toEqual([])
+        expect(named).toEqual([(yield* Effect.promise(() => fs.realpath(main))).toLowerCase()])
+      }),
+    CORE_STALL_LIMIT,
+  )
+})
+
+// sweep-m6-a-instructions, coordinator decision of 17 Dec (class 3, a trust question has no side effects): the owner of an
+// import from outside the project is the folder a grant of its holder trusts, its project's canonical folder, and it is
+// read from the files (`Project.canonical`). Asking about a holder nobody opened writes no project row (which the Open
+// dialog lists), publishes no `worktree.resolved` (which writes a working-tree row) and starts no process there, before
+// and after the holder is trusted, and the answer is still the right one: once the holder is granted through the
+// Location route its import opens. Rows: a folder above the project (I9), a git folder outside it (I5, I7) and a linked
+// worktree of a repository outside it (its grant trusts the main checkout). Mutation: deciding the owner through
+// `Project.resolve` again writes the rows (every row) and starts git in the trusted holder (the git rows); resolving
+// only a trusted holder through `Project.resolve` writes a project row of the folder above the project after the grant
+// (and the rows, `worktree.resolved` and git of the git rows).
+describe("sweep-m6-a-instructions: asking about an outside holder leaves nothing behind", () => {
+  const live = testEffect(Layer.empty)
+  const started: { readonly cwd: string; readonly command: string }[] = []
+  const record = (command: Parameters<AppProcess.Interface["spawn"]>[0]) => {
+    if (command._tag === "StandardCommand")
+      started.push({
+        cwd: path.resolve(command.options.cwd ?? "."),
+        command: [command.command, ...command.args].join(" "),
+      })
+  }
+  const recording = Layer.effect(
+    AppProcess.Service,
+    AppProcess.Service.pipe(
+      Effect.map((proc) =>
+        AppProcess.Service.of({
+          ...proc,
+          spawn: (command) => (record(command), proc.spawn(command)),
+          run: (command, options) => (record(command), proc.run(command, options)),
+          runStream: (command, options) => (record(command), proc.runStream(command, options)),
+        }),
+      ),
+    ),
+  ).pipe(Layer.provide(LayerNode.compile(AppProcess.node)))
+  const key = (file: string) => (process.platform === "win32" ? path.resolve(file).toLowerCase() : path.resolve(file))
+  const until = <E, R>(check: Effect.Effect<boolean, E, R>) =>
+    check.pipe(
+      Effect.repeat({ until: (found) => found, schedule: Schedule.spaced("20 millis") }),
+      Effect.timeout("20 seconds"),
+    )
+  const rows = [
+    {
+      name: "a folder above the project",
+      directory: "home/a/b/inner",
+      holder: "home/a",
+      files: {
+        "home/a/AGENTS.md": "OUTER FILE MARKER\n@./team.md\n",
+        "home/a/team.md": "HELD IMPORT MARKER\n",
+        "home/a/b/inner/AGENTS.md": "INNER FILE MARKER\n",
+      },
+      imported: "team.md",
+      git: "none",
+    },
+    {
+      name: "a git folder outside the project",
+      directory: "repo",
+      holder: "home/team",
+      files: {
+        "repo/AGENTS.md": "ROOT FILE MARKER\n@~/team/rules.md\n",
+        "home/team/rules.md": "TEAM RULES MARKER\n@./style.md\n",
+        "home/team/style.md": "HELD IMPORT MARKER\n",
+      },
+      imported: "style.md",
+      git: "repository",
+    },
+    {
+      name: "a linked worktree outside the project",
+      directory: "repo",
+      holder: "home/team",
+      files: {
+        "repo/AGENTS.md": "ROOT FILE MARKER\n@~/team/rules.md\n",
+      },
+      imported: "style.md",
+      git: "linked",
+    },
+  ] as const
+
+  for (const row of rows)
+    live.live(
+      `${row.name}: its import is held and then opened with no project row, working tree or process of the holder's`,
+      () =>
+        Effect.gen(function* () {
+          started.length = 0
+          const s = yield* runner({
+            home: "home",
+            directory: row.directory,
+            files: row.files,
+            replace: [
+              WorkspaceTrust.node.replace(WorkspaceTrust.configured({ implicit: false })),
+              AppProcess.node.replace(recording),
+            ],
+          })
+          const holder = path.join(s.root, row.holder)
+          if (row.git === "repository") yield* repository(holder)
+          if (row.git === "linked") {
+            const main = path.join(s.root, "home", "team-main")
+            yield* repository(main)
+            yield* Effect.promise(async () => {
+              await git(main, "worktree", "add", "--detach", holder)
+              await fs.writeFile(path.join(holder, "rules.md"), "TEAM RULES MARKER\n@./style.md\n")
+              await fs.writeFile(path.join(holder, "style.md"), "HELD IMPORT MARKER\n")
+            })
+          }
+          // The grant of the linked worktree trusts its main checkout, which the held import's warning names.
+          const owner = yield* Effect.promise(() =>
+            fs.realpath(row.git === "linked" ? path.join(s.root, "home", "team-main") : holder),
+          )
+          const real = yield* Effect.promise(() => fs.realpath(holder))
+          const listed = (file: string) =>
+            s.inLocation(
+              Effect.gen(function* () {
+                const discovery = yield* InstructionDiscovery.Service
+                const files = yield* discovery.list()
+                return Array.isArray(files) && files.some((item) => path.basename(item.path) === file)
+              }),
+            )
+          const warnings = s.inLocation(
+            Effect.gen(function* () {
+              const discovery = yield* InstructionDiscovery.Service
+              return (yield* discovery.warnings()).flatMap((item) =>
+                item.kind === "import" ? [key(String(item.directory))] : [],
+              )
+            }),
+          )
+          // What the questions left behind of the holder's: project rows (the Open dialog lists them), working-tree rows,
+          // `worktree.resolved` events and processes started in it.
+          const left = Effect.gen(function* () {
+            const projects = yield* s.database.db
+              .select({ worktree: ProjectTable.worktree })
+              .from(ProjectTable)
+              .all()
+              .pipe(Effect.orDie)
+            const trees = yield* s.database.db
+              .select({ directory: WorktreeTable.directory })
+              .from(WorktreeTable)
+              .all()
+              .pipe(Effect.orDie)
+            const events = yield* s.database.db
+              .select({ type: EventTable.type, data: EventTable.data })
+              .from(EventTable)
+              .all()
+              .pipe(Effect.orDie)
+            const mine = (folder: string) => [holder, real, owner].some((place) => key(place) === key(folder))
+            return {
+              projects: projects.filter((item) => mine(item.worktree)).length,
+              trees: trees.filter((item) => mine(item.directory)).length,
+              resolved: events.filter(
+                (item) => item.type.startsWith("worktree.resolved") && mine(String(item.data.directory)),
+              ).length,
+              started: started.filter((item) => mine(item.cwd)).map((item) => item.command),
+            }
+          })
+          const none = { projects: 0, trees: 0, resolved: 0, started: [] }
+
+          yield* s.inLocation(ProjectTrust.Service.use((trust) => trust.grant({ persist: true, via: "test" })))
+          yield* s.push(done("first"))
+          yield* s.prompt("first")
+          expect(requestText((yield* s.requests).at(-1))).not.toContain("HELD IMPORT MARKER")
+          expect(yield* until(warnings.pipe(Effect.map((found) => found.length > 0)))).toBe(true)
+          expect(yield* warnings).toEqual([key(owner)])
+          const asked = yield* left
+
+          // The owner is granted in the store, as the route's grant of the holder's folder trusts it, but without a Location
+          // at the holder: opening one resolves its project and reads its repository as opening a folder does, and only
+          // what the instruction passes of this session ask after the grant counts here. The route's grant of a linked
+          // worktree is "a grant of a linked worktree that holds an import opens it".
+          started.length = 0
+          yield* s.workspaceTrust.grant(owner, { persist: true, via: "test" })
+          yield* until(listed(row.imported))
+          yield* s.inLocation(InstructionDiscovery.Service.use((discovery) => discovery.rescan()))
+          yield* s.push(done("second"))
+          yield* s.prompt("second")
+          expect(requestText((yield* s.requests).at(-1))).toContain("HELD IMPORT MARKER")
+          expect(yield* warnings).toEqual([])
+          // Both at once, so a failure shows the rows and the processes alike, before and after the grant.
+          expect({ held: asked, trusted: yield* left }).toEqual({ held: none, trusted: none })
+        }),
+      CORE_STALL_LIMIT,
+    )
+
+  // The stricter answer when the files do not settle the owner: `~/team` holds a `.git` file that git would stop at and
+  // that no layout reads, so a grant of the folder through the route, which trusts the folder itself, does not open the
+  // import of its file, and the held import's warning names no folder to trust. Mutation: answering such a holder by its
+  // own folder opens the import after the grant.
+  live.live(
+    "a holder whose files do not settle its owner keeps its import out, even once its folder is granted",
+    () =>
+      Effect.gen(function* () {
+        const s = yield* runner({
+          home: "home",
+          files: {
+            "repo/AGENTS.md": "ROOT FILE MARKER\n@~/team/rules.md\n",
+            "home/team/.git": "not a pointer\n",
+            "home/team/rules.md": "TEAM RULES MARKER\n@./style.md\n",
+            "home/team/style.md": "HELD IMPORT MARKER\n",
+          },
+          replace: [WorkspaceTrust.node.replace(WorkspaceTrust.configured({ implicit: false }))],
+        })
+        const warnings = s.inLocation(
+          Effect.gen(function* () {
+            const discovery = yield* InstructionDiscovery.Service
+            return (yield* discovery.warnings()).flatMap((item) => (item.kind === "import" ? [item.directory] : []))
+          }),
+        )
+        yield* s.inLocation(ProjectTrust.Service.use((trust) => trust.grant({ persist: true, via: "test" })))
+        yield* s.trustFolder(path.join(s.root, "home", "team"))
+        yield* s.inLocation(InstructionDiscovery.Service.use((discovery) => discovery.rescan()))
+        yield* s.push(done("after"))
+        yield* s.prompt("after")
+        const text = requestText((yield* s.requests).at(-1))
+        expect({ rules: text.includes("TEAM RULES MARKER"), style: text.includes("HELD IMPORT MARKER") }).toEqual({
+          rules: true,
+          style: false,
+        })
+        expect(yield* warnings).toEqual([undefined])
       }),
     CORE_STALL_LIMIT,
   )

@@ -87,6 +87,15 @@ export interface Interface {
    */
   readonly leads: (file: string) => Effect.Effect<string>
   /**
+   * Where an instruction file's import leads, followed only while it stays in the folders `importable` accepts. The folder
+   * that holds the import is followed to its real path; the import itself is then read as a link only while it lies in
+   * one of those folders, and a link that leads out of them is answered with the place it points at, which is not looked
+   * at: no stat, real path or link read of it. So a refused import tells nothing about its target, and costs the same
+   * whether the target is there or not. A link that leads out and back in is refused with it: the stricter answer wins.
+   * Ask `leads` for the whole real path of an import that was let in from outside (`outward`).
+   */
+  readonly reach: (file: string) => Effect.Effect<string>
+  /**
    * Whether an instruction file may import a file: `real` is where the import really leads, and `spelling` is how it was
    * written. The import must lie inside the folder the session started in or inside a project folder, the first
    * counted only when it can be trusted for good or is trusted now and the second only when it can be trusted for good,
@@ -101,11 +110,21 @@ export interface Interface {
    * only after `importable` refused, with the importing file's real path. A file in the project's folders is held by the
    * project, whose decision is the canonical root's: it opens when that is trusted now and either can be trusted for good
    * or is the folder the session started in, so a session below the home directory stays bounded even when the home
-   * project is trusted for the session. A file outside them is held by the folder that owns it, found as `trustedAt`
-   * finds an owner, which must be trusted now and able to be trusted for good as well as the project opening: a chain does
-   * not inherit, and the stricter answer wins. Files that the model's reads load never ask this.
+   * project is trusted for the session. A file outside them is held by the folder a Location there is decided by, its
+   * project's canonical folder (`folder`), which is what a grant of the holder's folder trusts: a linked worktree is held
+   * by its main checkout. That folder is read from the files (`Project.canonical`), so the question leaves no project
+   * row, working tree or git process behind, and a holder whose files do not settle it stays shut. That folder must be
+   * trusted now and able to be trusted for good as well as the project opening: a chain does not inherit, and the
+   * stricter answer wins. Files that the model's reads load never ask this.
    */
   readonly outward: (importer: string) => Effect.Effect<{ readonly open: boolean; readonly directory?: string }>
+  /**
+   * Whether a decision for the project speaks for the folder the session started in: the project can be trusted for good,
+   * or the session started at its root. A home or filesystem-root project trusted for the session does not stand for a
+   * session below it. `outward` holds the project's files to it, and the managed file's imports from outside the project
+   * are held to it as well.
+   */
+  readonly bounded: () => Effect.Effect<boolean>
   /**
    * Whether a file that a config directory, or a root of another product, holds may be read now: its agents, commands,
    * skills and output styles. Any file may while the project is trusted. Until then only a file whose real path is
@@ -151,7 +170,6 @@ const layer = Layer.effect(
     const config = yield* Config.Service
     const location = yield* Location.Service
     const fs = yield* FSUtil.Service
-    const projects = yield* Project.Service
     // Trust is decided for the project's canonical root, so its linked worktrees share the decision.
     const root = location.project.canonical
     // The folders that decision covers.
@@ -249,6 +267,13 @@ const layer = Layer.effect(
       return within(file) && within(yield* lead(file))
     })
 
+    const bounded = Effect.fn("ProjectTrust.bounded")(function* () {
+      if ((yield* trust.status(root)).persistent) return true
+      const top = yield* fs.resolve(root)
+      const start = yield* fs.resolve(location.directory)
+      return FSUtil.contains(top, start) && FSUtil.contains(start, top)
+    })
+
     // Files that were left out, so that one that keeps being asked for is reported once.
     const skipped = new Set<string>()
 
@@ -300,7 +325,7 @@ const layer = Layer.effect(
       trusted: Effect.fn("ProjectTrust.trusted")(() => trust.status(root).pipe(Effect.map((state) => state.trusted))),
       status: Effect.fn("ProjectTrust.status")(() => trust.status(root).pipe(Effect.flatMap(report))),
       folder: Effect.fn("ProjectTrust.folder")(function* (directory) {
-        return yield* trust.status((yield* projects.resolve(directory)).canonical)
+        return yield* trust.status(yield* decidedBy(fs, directory))
       }),
       grant: Effect.fn("ProjectTrust.grant")(function* (input) {
         const fresh = !(yield* trust.status(root)).trusted
@@ -336,6 +361,20 @@ const layer = Layer.effect(
         return yield* stays([...folders, ...real], file)
       }),
       leads: Effect.fn("ProjectTrust.leads")((file) => lead(file)),
+      reach: Effect.fn("ProjectTrust.reach")(function* (file) {
+        const roots = yield* importRoots()
+        const step = (spelled: string, depth: number): Effect.Effect<string> =>
+          Effect.gen(function* () {
+            const named = path.join(yield* lead(path.dirname(spelled)), path.basename(spelled))
+            if (!roots.some((folder) => FSUtil.contains(folder, named))) return named
+            if (depth >= LinkShare.LIMIT) return LinkShare.unresolved(named)
+            const target = yield* fs.readLink(named).pipe(Effect.orElseSucceed(() => undefined))
+            if (target === undefined) return named
+            const next = LinkShare.leadsTo(named, target, [])
+            return next.answer !== undefined ? next.answer : yield* step(next.leads, depth + 1)
+          })
+        return yield* step(path.resolve(file), 0)
+      }),
       importable: Effect.fn("ProjectTrust.importable")(function* (spelling, real) {
         const roots = yield* importRoots()
         if (!roots.some((folder) => FSUtil.contains(folder, real))) return false
@@ -344,18 +383,22 @@ const layer = Layer.effect(
       }),
       outward: Effect.fn("ProjectTrust.outward")(function* (importer) {
         const project = yield* trust.status(root)
-        const top = yield* fs.resolve(root)
-        const start = yield* fs.resolve(location.directory)
-        const reachable = project.persistent || (FSUtil.contains(top, start) && FSUtil.contains(start, top))
+        const reachable = yield* bounded()
         if (real.some((folder) => FSUtil.contains(folder, importer)))
           return reachable ? { open: project.trusted, directory: root } : { open: false }
-        const owner = (yield* Project.root(fs, AbsolutePath.make(path.dirname(importer)))) ?? path.dirname(importer)
+        // The folder a grant of the holder's folder trusts, as the Location trust route and `orb trust` decide it (`folder`):
+        // its project's canonical folder, so a linked worktree is held by its main checkout (class 3). It is read from the
+        // files, as `Project.resolve` reads them, so asking about a folder nobody opened writes no project row, announces
+        // no working tree and starts no git there. Files that do not settle it keep the import out: the stricter answer.
+        const owner = yield* Project.canonical(fs, AbsolutePath.make(path.dirname(importer)))
+        if (owner === undefined) return { open: false }
         const holder = yield* trust.status(owner)
         // A home directory or a filesystem root never stands for the files below it, as for config above the project.
         if (!holder.persistent) return { open: false }
         if (!reachable) return { open: false }
         return project.trusted ? { open: holder.trusted, directory: owner } : { open: false, directory: root }
       }),
+      bounded,
       escapes: Effect.fn("ProjectTrust.escapes")(function* (file) {
         if ((yield* trust.status(root)).trusted) return undefined
         const leads = yield* lead(file)
@@ -417,5 +460,17 @@ const layer = Layer.effect(
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [WorkspaceTrust.node, Config.node, Location.node, FSUtil.node, Git.node, Bus.node, Project.node],
+  deps: [WorkspaceTrust.node, Config.node, Location.node, FSUtil.node, Git.node, Bus.node],
+})
+
+/**
+ * The folder whose trust decides for a folder that no Location is open at: its project's canonical folder, read from the
+ * files alone (`Project.canonical`), or the folder itself as the disk has it when the files do not settle that, which is
+ * the folder `Project.resolve` names for it before it is trusted. Every question or grant about such a folder decides by
+ * it (`folder`, `SessionTrust.requireAt`, the Location trust route), so asking writes no project row, which the Open
+ * dialog lists, publishes no project or working-tree event and starts no process: a folder is resolved only when it is
+ * opened (class 3).
+ */
+export const decidedBy = Effect.fn("ProjectTrust.decidedBy")(function* (fs: FSUtil.Interface, directory: AbsolutePath) {
+  return (yield* Project.canonical(fs, directory)) ?? AbsolutePath.make(yield* fs.resolve(directory))
 })

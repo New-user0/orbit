@@ -26,12 +26,14 @@ import { WellKnown } from "@orbit/core/wellknown"
 import { Document, Event, Info } from "@orbit/schema/config"
 import { FSUtil } from "@orbit/util/fs-util"
 import { Global } from "@orbit/util/global"
+import { shellArgument } from "@orbit/util/shell-argument"
 import { LayerNode } from "@orbit/util/effect/layer-node"
 import { emptyCredentialNode, emptyManagedNode, emptyWellknownNode } from "./fixture/config-nodes"
 import { scriptedMarkdown } from "./fixture/front-matter"
 import { tempGlobalLayer } from "./fixture/global"
 import { location } from "./fixture/location"
 import { lateNative } from "./fixture/native-watcher"
+import { repository } from "./fixture/git"
 import { canLinkFile } from "./fixture/symlink"
 import { tmpdir, tmpdirScoped } from "./fixture/tmpdir"
 import { readInitial, readUpdate, state } from "./lib/instructions"
@@ -292,6 +294,44 @@ describe("InstructionDiscovery", () => {
 
       yield* discovery.transform((editor) => editor.unavailable())
       expect((yield* discovery.status()).available).toBe(false)
+    }).pipe(Effect.provide(AppNodeBuilder.build(LayerNode.group([InstructionDiscovery.node, Bus.node])))),
+  )
+
+  // sweep-m6-a-instructions (FU-M4-118, classes 3 and 9): a held import's warning names its folder and the command that
+  // trusts it, and a clone picks both names, so they are written out; so is the target of an import that no grant could
+  // open (`import-external`), which names no folder. Mutation: dropping `plain` from the target of either kind, or from
+  // the folder, puts the escape sequence into the message.
+  it.effect("writes out the names in a held import's warning, and names the command that trusts its folder", () =>
+    Effect.gen(function* () {
+      const discovery = yield* InstructionDiscovery.Service
+      const plainFolder = path.join(path.parse(process.cwd()).root, "team")
+      yield* discovery.transform((editor) => {
+        editor.add(file("/repo/AGENTS.md", "repo"))
+        editor.kind("/repo/AGENTS.md", "project")
+        for (const [target, directory] of [
+          ["/t\u001b]0;x\u0007/style.md", "/repo"],
+          ["/repo/style.md", "/t\u001b]0;x\u0007"],
+          [path.join(plainFolder, "style.md"), plainFolder],
+          ["/t\u001b]0;x\u0007/external.md", undefined],
+        ])
+          editor.warn(
+            new InstructionDiscovery.ImportWarning({
+              path: AbsolutePath.make("/repo/AGENTS.md"),
+              kind: "import",
+              target: AbsolutePath.make(target!),
+              ...(directory === undefined ? {} : { directory: AbsolutePath.make(directory) }),
+            }),
+          )
+      })
+      const warnings = (yield* discovery.status()).warnings
+      const messages = warnings.map((item) => item.message)
+      expect(warnings.map((item) => item.type)).toEqual(["import-untrusted", "import-untrusted", "import-untrusted", "import-external"])
+      expect(messages.map((message) => /[\u0000-\u001f]/.test(message))).toEqual([false, false, false, false])
+      expect(messages[0]).toContain("/t\\x1b]0;x\\x07/style.md")
+      expect(messages[1]).toContain("/t\\x1b]0;x\\x07")
+      expect(messages[1]).toContain("by typing `orb trust` and the folder")
+      expect(messages[2]).toContain(`\`orb trust ${shellArgument(plainFolder)}\``)
+      expect(messages[3]).toContain("/t\\x1b]0;x\\x07/external.md")
     }).pipe(Effect.provide(AppNodeBuilder.build(LayerNode.group([InstructionDiscovery.node, Bus.node])))),
   )
 
@@ -2052,11 +2092,12 @@ describe("ConfigInstructionPlugin.Plugin keeps a project's imports inside the pr
               const text = (yield* readBody(yield* discovery.load())).text
               // The control: the import inside the project is sent.
               expect(text).toContain("INSIDE MARKER")
-              // A trusted project may follow a link out; a dangling one still leads nowhere, in silence.
+              // A trusted project may follow a link out; a dangling one still leads nowhere, in silence. An untrusted
+              // project's link out is refused before its target is looked at, so a dangling one is named as well.
               const followed = trusted && !mode.dangling
               expect(text.includes("TOP SECRET MARKER")).toBe(followed)
               expect((placesOf(yield* discovery.list()) as string[]).includes(secret)).toBe(followed)
-              expect((yield* discovery.warnings()).some((item) => item.kind === "import")).toBe(!trusted && !mode.dangling)
+              expect((yield* discovery.warnings()).some((item) => item.kind === "import")).toBe(!trusted)
             }).pipe(Effect.provide(layerFor(where, { trusted, filesystemLayer })))
           }),
       )
@@ -2138,6 +2179,21 @@ describe("ConfigInstructionPlugin.Plugin keeps a project's imports inside the pr
     }),
   )
 
+  // The user's own file is not held to the project, so its import is followed to its real path at once (`leads`), which is
+  // the file listed and read, even where the link lies outside every folder a project file's import may be followed in.
+  ;(linked ? it.live : it.live.skip)("lists the user's own import through a link outside the project by its real path", () =>
+    Effect.gen(function* () {
+      const { where, secret } = yield* layout
+      const link = path.join(where.home, "link.md")
+      yield* Effect.promise(() => fs.symlink(secret, link))
+      yield* write(where.globalFile, import_(link))
+      yield* Effect.gen(function* () {
+        const discovery = yield* start()
+        expect(placesOf(yield* discovery.list())).toEqual([where.globalFile, secret])
+      }).pipe(scoped(where, false))
+    }),
+  )
+
   for (const scope of ["global", "project"] as const)
     it.live(`refuses a network path in the ${scope} file without reading or watching it`, () =>
       Effect.gen(function* () {
@@ -2173,6 +2229,44 @@ describe("ConfigInstructionPlugin.Plugin keeps a project's imports inside the pr
       )
     }),
   )
+
+  // The import is spelled through a link to its folder, so a pattern may name either the spelling or where it leads, and
+  // either keeps the file shut (`excluded` asks both). A pattern with a folder in it is matched by the folder's real path
+  // too (`prepare`), so the one that names only the spelling is a glob with no folder to resolve. No pattern is the
+  // control.
+  for (const row of [
+    { name: "no pattern names it", pattern: (_: string): string | undefined => undefined },
+    { name: "a pattern names where it leads", pattern: (inside: string) => slashed(inside) },
+    { name: "a pattern names only its spelling", pattern: () => "**/linked/**" },
+  ])
+    it.live(`reads an import through a link to its folder only when ${row.name}`, () =>
+      Effect.gen(function* () {
+        const { where, inside, back } = yield* layout
+        const reads: string[] = []
+        const link = path.join(where.repo, "linked")
+        // A link to a folder is a junction on Windows, which needs no privilege.
+        yield* Effect.promise(() => fs.symlink(path.dirname(inside), link, process.platform === "win32" ? "junction" : "dir"))
+        yield* write(where.rootFile, "@./linked/inside.md @./docs/back.md")
+        const pattern = row.pattern(inside)
+        yield* Effect.gen(function* () {
+          const discovery = yield* start()
+          if (pattern === undefined) {
+            expect(placesOf(yield* discovery.list())).toEqual([where.rootFile, inside, back])
+            return
+          }
+          expect(placesOf(yield* discovery.list())).toEqual([where.rootFile, back])
+          expect(reads).not.toContain(inside)
+          expect(reads.filter((item) => item.startsWith(link))).toEqual([])
+        }).pipe(
+          Effect.provide(
+            layerFor(where, {
+              filesystemLayer: recordingFS(reads),
+              configLayer: Config.testLayer([excluding(pattern === undefined ? [] : [pattern])]),
+            }),
+          ),
+        )
+      }),
+    )
 })
 
 // A repository at the home folder is the project of every folder below it, and the home folder is never trusted for good.
@@ -2826,14 +2920,15 @@ describe("ConfigInstructionPlugin.Plugin lets a trusted holder import from outsi
     }),
   )
 
-  it.live("holds a file by the nearest folder with a repository marker above it, not by the folder it sits in", () =>
+  // The holder is the folder a Location there is decided by (`ProjectTrust.folder`): the repository's canonical folder.
+  it.live("holds a file by the repository it is in, not by the folder it sits in", () =>
     Effect.gen(function* () {
       const { where } = yield* layout
       const team = path.join(where.home, "team")
       const docs = path.join(team, "docs")
       const rules = path.join(docs, "rules.md")
       const key = path.join(where.home, "key.txt")
-      yield* Effect.promise(() => fs.mkdir(path.join(team, ".git"), { recursive: true }))
+      yield* repository(team)
       yield* write(rules, "RULES MARKER\n@~/key.txt")
       yield* write(key, "KEY MARKER")
       yield* write(where.rootFile, "@~/team/docs/rules.md")
@@ -2931,6 +3026,41 @@ describe("ConfigInstructionPlugin.Plugin lets a trusted holder import from outsi
       )
     }),
   )
+
+  // An outside import is decided where it points without being followed (`reach`), and only once its holder lets it in is
+  // it followed to its real path, which is looked at again: a pattern that names only that path keeps it shut. The glob
+  // has no folder to resolve, so neither the spelling nor the place the link is matches it. No pattern is the control.
+  for (const pattern of [undefined, "**/absolute.md"])
+    (canLinkFile ? it.live : it.live.skip)(
+      `${pattern === undefined ? "reads" : "never opens"} an outside import through a link outside the project ${pattern === undefined ? "that no pattern names" : "whose real path a pattern names"}, in a trusted project`,
+      () =>
+        Effect.gen(function* () {
+          const { where, absolute } = yield* layout
+          const link = path.join(path.dirname(absolute), "absolute-link.md")
+          yield* Effect.promise(() => fs.symlink(absolute, link))
+          yield* write(where.rootFile, `root\n@${slashed(link)}`)
+          const reads: string[] = []
+          yield* Effect.gen(function* () {
+            yield* grantProject
+            const discovery = yield* start()
+            if (pattern === undefined) {
+              expect(placesOf(yield* discovery.list())).toEqual([where.rootFile, absolute])
+              return
+            }
+            expect(placesOf(yield* discovery.list())).toEqual([where.rootFile])
+            expect(reads).not.toContain(absolute)
+            expect(reads).not.toContain(link)
+          }).pipe(
+            Effect.provide(
+              layerFor(where, {
+                trusted: false,
+                filesystemLayer: recordingFS(reads),
+                configLayer: Config.testLayer([excluding(pattern === undefined ? [] : [pattern])]),
+              }),
+            ),
+          )
+        }),
+    )
 
   it.live("loads an outside import over the size limit whole, with a size warning", () =>
     Effect.gen(function* () {
@@ -4914,4 +5044,262 @@ describe("InstructionDiscovery tells the next request of a change to a file it h
     },
     CORE_STALL_LIMIT,
   )
+})
+
+// sweep-m6-a-instructions I4 (FU-M4-117, class 4, rows 11 and 12): an import is decided before its target is looked at.
+// At the Location start of a project that is not trusted, the project file imports, from outside the project: a link to a
+// file, a link to a missing file, a file through a link to a folder, a file spelled by its own path, and a link to a link
+// outside that leads back into the project (refused with the rest: the stricter answer). Each is refused
+// without anything of its target being asked of the file system (no stat, real path, link read, `isFile` or read), and is
+// named by the way the file spelled it; a link spelling is only read as a link. A file inside the project, reached plainly
+// and through a link inside, is read (row 12, the controls). Mutations: asking `allow` after `isFile(real)` probes every
+// target; following the import with `leads` (a stat and a real path of the whole path) before `allow` probes the targets
+// of the links; reading the import as a link once it has left the project probes them too.
+describe("sweep-m6-a-instructions: a refused import is decided before its target is probed", () => {
+  ;(canLinkFile ? it.live : it.live.skip)(
+    "refuses an import out of the project, by a link or by its path, without probing the target, under its spelling",
+    () =>
+      Effect.gen(function* () {
+        const where = yield* folders
+        const elsewhere = path.join(path.dirname(where.home), "elsewhere")
+        const inside = path.join(where.repo, "docs", "inside.md")
+        const linkedInside = path.join(where.repo, "docs", "linked-inside.md")
+        const rows = [
+          { name: "a link to a file", spelling: path.join(where.repo, "linked.md"), target: path.join(elsewhere, "secret.md"), link: "file" },
+          { name: "a link to a missing file", spelling: path.join(where.repo, "dangling.md"), target: path.join(elsewhere, "missing.md"), link: "file" },
+          { name: "a link to a folder", spelling: path.join(where.repo, "folder", "secret.md"), target: path.join(elsewhere, "folder", "secret.md"), link: "folder" },
+          { name: "its own path", spelling: path.join(elsewhere, "plain.md"), target: path.join(elsewhere, "plain.md"), link: "none" },
+          { name: "a link out and back in", spelling: path.join(where.repo, "back.md"), target: path.join(elsewhere, "hop.md"), link: "file" },
+        ] as const
+        for (const row of rows.slice(0, 4))
+          if (row.name !== "a link to a missing file") yield* write(row.target, `${row.name} SECRET MARKER`)
+        yield* write(path.join(where.repo, "back-target.md"), "BACK SECRET MARKER")
+        yield* write(inside, "INSIDE MARKER")
+        yield* write(path.join(where.repo, "inside-target.md"), "LINKED INSIDE MARKER")
+        yield* Effect.promise(async () => {
+          await fs.symlink(rows[0].target, rows[0].spelling)
+          await fs.symlink(rows[1].target, rows[1].spelling)
+          // A link to a folder is a junction on Windows, which needs no privilege.
+          await fs.symlink(path.dirname(rows[2].target), path.dirname(rows[2].spelling), process.platform === "win32" ? "junction" : "dir")
+          await fs.symlink(path.join(where.repo, "inside-target.md"), linkedInside)
+          await fs.symlink(path.join(where.repo, "back-target.md"), rows[4].target)
+          await fs.symlink(rows[4].target, rows[4].spelling)
+        })
+        yield* write(
+          where.rootFile,
+          ["root", ...rows.map((row) => `@${slashed(row.spelling)}`), "@./docs/inside.md", "@./docs/linked-inside.md"].join("\n"),
+        )
+        const asked: Array<readonly [string, string]> = []
+        const counting = Layer.effect(
+          FSUtil.Service,
+          FSUtil.Service.pipe(
+            Effect.map((real) => {
+              const count =
+                <A extends unknown[], B>(method: string, call: (target: string, ...rest: A) => B) =>
+                (target: string, ...rest: A) => (asked.push([method, target]), call(target, ...rest))
+              return FSUtil.Service.of({
+                ...real,
+                stat: count("stat", real.stat),
+                realPath: count("realPath", real.realPath),
+                readLink: count("readLink", real.readLink),
+                access: count("access", real.access),
+                exists: count("exists", real.exists),
+                existsSafe: count("existsSafe", real.existsSafe),
+                resolve: count("resolve", real.resolve),
+                real: count("real", real.real),
+                isFile: count("isFile", real.isFile),
+                isDir: count("isDir", real.isDir),
+                readFile: count("readFile", real.readFile),
+                readFileString: count("readFileString", real.readFileString),
+                readFileStringSafe: count("readFileStringSafe", real.readFileStringSafe),
+              })
+            }),
+          ),
+        ).pipe(Layer.provide(LayerNode.compile(FSUtil.node)))
+        const key = (file: string) => (process.platform === "win32" ? path.resolve(file).toLowerCase() : path.resolve(file))
+        yield* Effect.gen(function* () {
+          const discovery = yield* start()
+          expect((placesOf(yield* discovery.list()) as string[]).map(key)).toEqual(
+            [where.rootFile, inside, path.join(where.repo, "inside-target.md")].map(key),
+          )
+          // Nothing of a refused target is asked of the file system, and a spelling is only read as a link.
+          expect(
+            rows.map((row) => ({
+              row: row.name,
+              target: asked.filter((item) => key(item[1]) === key(row.target)).map((item) => item[0]),
+              spelling: asked
+                .filter((item) => row.spelling !== row.target && key(item[1]) === key(row.spelling))
+                .map((item) => item[0])
+                .filter((method) => method !== "readLink"),
+            })),
+          ).toEqual(rows.map((row) => ({ row: row.name, target: [], spelling: [] })))
+          expect(asked.some((item) => item[0] === "readFileStringSafe" && key(item[1]) === key(inside))).toBe(true)
+          const warned = (yield* discovery.warnings()).flatMap((item) =>
+            item.kind === "import" ? [[key(String(item.target)), String(item.directory)]] : [],
+          )
+          expect(warned).toEqual(rows.map((row) => [key(row.spelling), where.repo]))
+          expect((yield* readBody(yield* discovery.load())).text).not.toContain("SECRET MARKER")
+        }).pipe(Effect.provide(layerFor(where, { trusted: false, filesystemLayer: counting })))
+      }),
+  )
+
+  // Class 6: a link inside the project to a network share is answered as the share when the import is read as a link
+  // (`LinkShare.leadsTo`), and that path is refused as a network path, with no warning and nothing of it asked: the file
+  // system below answers a network path itself, so a regression contacts no host. Only Windows has shares, and the link
+  // needs the right to make one. The import inside the project is the control.
+  ;(process.platform === "win32" && canLinkFile ? it.live : it.live.skip)(
+    "refuses an import through a link to a network share, without asking anything of the share",
+    () =>
+      Effect.gen(function* () {
+        const where = yield* folders
+        const inside = path.join(where.repo, "docs", "inside.md")
+        yield* write(inside, "INSIDE MARKER")
+        yield* Effect.promise(() =>
+          fs.symlink("\\\\decoy-host.invalid\\share\\x.md", path.join(where.repo, "share.md"), "file"),
+        )
+        yield* write(where.rootFile, "root @./share.md @./docs/inside.md")
+        const reads: string[] = []
+        yield* Effect.gen(function* () {
+          const discovery = yield* start()
+          expect(placesOf(yield* discovery.list())).toEqual([where.rootFile, inside])
+          expect(reads.filter((item) => /^[\\/]{2}/.test(item) || item.endsWith("share.md"))).toEqual([])
+          expect((yield* discovery.warnings()).filter((item) => item.kind === "import")).toEqual([])
+        }).pipe(Effect.provide(layerFor(where, { trusted: false, filesystemLayer: recordingFS(reads) })))
+      }),
+  )
+})
+
+// sweep-m6-a-instructions I8. I7, whose grant goes through the Location trust route, is in session-instructions.test.ts.
+describe("sweep-m6-a-instructions: the managed file's imports are bounded as a project file's are", () => {
+  const grantProject = (persist = false) =>
+    Effect.gen(function* () {
+      const trust = yield* ProjectTrust.Service
+      return yield* trust.grant({ persist, via: "test" })
+    })
+  // Built with a memo map of its own: inside a prompted row, `Layer.build` would share the runner's services by identity,
+  // and the trust decisions would be the runner's Location's, not this layout's.
+  const own = <A, E, R>(layer: Layer.Layer<A, E, R>) => Layer.build(Layer.fresh(layer))
+
+  // I8 (FU-M4-130, class 3, rows 9 and 10): the managed file's import from outside the project is held by the project's
+  // whole rule, as a project file's is: the project trusted and bounded (trusted for good, or the session at its root). A
+  // home project trusted for the session, with the session in `~/Downloads/x`, keeps it closed (row 9); a project trusted
+  // for good opens it (row 10, the control). Mutation: answering the managed file's `outward` with `trusted()` alone opens
+  // it in row 9.
+  const managedOf = (where: Folders) => path.join(path.dirname(where.home), "managed")
+  const managedLayout = Effect.fnUntraced(function* (where: Folders) {
+    const elsewhere = path.join(path.dirname(where.home), "elsewhere.md")
+    yield* write(elsewhere, "ELSEWHERE MARKER")
+    yield* write(path.join(managedOf(where), "ORBIT.md"), `POLICY MARKER\n@${slashed(elsewhere)}`)
+    return elsewhere
+  })
+  prompted(
+    "with the session below a home project trusted for the session, the managed file's import from outside is closed",
+    function* (s) {
+      const base = yield* folders
+      const directory = path.join(base.home, "Downloads", "x")
+      const where = { ...base, repo: base.home, directory, packageFile: path.join(directory, "AGENTS.md") }
+      yield* Effect.promise(() => fs.mkdir(directory, { recursive: true }))
+      const elsewhere = yield* managedLayout(where)
+      const context = yield* own(layerFor(where, { trusted: false, managed: managedOf(where) }))
+      const status = yield* grantProject().pipe(Effect.provideContext(context))
+      expect({ trusted: status.trusted, persistent: status.persistent }).toEqual({ trusted: true, persistent: false })
+      const discovery = yield* start().pipe(Effect.provideContext(context))
+      const text = (yield* ask(s, discovery, "first")).join("\n")
+      expect({ policy: text.includes("POLICY MARKER"), elsewhere: text.includes("ELSEWHERE MARKER") }).toEqual({
+        policy: true,
+        elsewhere: false,
+      })
+      expect(
+        (yield* discovery.warnings()).flatMap((item) => (item.kind === "import" ? [[String(item.path), String(item.target)]] : [])),
+      ).toEqual([[path.join(managedOf(where), "ORBIT.md"), elsewhere]])
+    },
+    CORE_STALL_LIMIT,
+  )
+  // Supporting (FU-M4-130, class 3): the warning of the managed file's held import names a folder to trust only when a
+  // grant of it would open the import. Below a home project trusted for the session none would, so it names none; a
+  // project that can be trusted for good, and is not yet, names the project. Mutations: naming the project whatever
+  // `bounded` says fails the first; opening on `bounded` alone fails the second.
+  for (const row of [
+    { name: "names no folder to trust when no grant could open it", below: true },
+    { name: "names the project to trust when a grant of it would open it", below: false },
+  ])
+    it.live(`the managed file's held import ${row.name}`, () =>
+      Effect.gen(function* () {
+        const base = yield* folders
+        const directory = path.join(base.home, "Downloads", "x")
+        const where = row.below ? { ...base, repo: base.home, directory, packageFile: path.join(directory, "AGENTS.md") } : base
+        yield* Effect.promise(() => fs.mkdir(where.directory, { recursive: true }))
+        const elsewhere = yield* managedLayout(where)
+        yield* Effect.gen(function* () {
+          if (row.below) yield* grantProject()
+          const discovery = yield* start()
+          expect(
+            (yield* discovery.status()).warnings.map((item) => [item.type, item.path, item.target, item.directory]),
+          ).toEqual([
+            row.below
+              ? ["import-external", path.join(managedOf(where), "ORBIT.md"), elsewhere, undefined]
+              : ["import-untrusted", path.join(managedOf(where), "ORBIT.md"), elsewhere, where.repo],
+          ])
+        }).pipe(Effect.provide(layerFor(where, { trusted: false, managed: managedOf(where) })))
+      }),
+    )
+  prompted(
+    "with a project trusted for good, the managed file's import from outside is sent",
+    function* (s) {
+      const where = yield* folders
+      yield* managedLayout(where)
+      const context = yield* own(layerFor(where, { trusted: false, managed: managedOf(where) }))
+      const status = yield* grantProject(true).pipe(Effect.provideContext(context))
+      expect({ trusted: status.trusted, persistent: status.persistent }).toEqual({ trusted: true, persistent: true })
+      const discovery = yield* start().pipe(Effect.provideContext(context))
+      const text = (yield* ask(s, discovery, "first")).join("\n")
+      expect({ policy: text.includes("POLICY MARKER"), elsewhere: text.includes("ELSEWHERE MARKER") }).toEqual({
+        policy: true,
+        elsewhere: true,
+      })
+    },
+    CORE_STALL_LIMIT,
+  )
+
+  // Supporting (FU-M4-117, class 4): `reach` reads links, and a part that the file system resolves without reading as a
+  // link (a mount point; here a stand-in that `resolve` maps to a file outside) leads elsewhere than `reach` found. The
+  // place it really leads is asked about again before it is read, so below a home project trusted for the session, where
+  // nothing opens it, it stays out and is named; in a project trusted for good it is read (the control). Mutation:
+  // reading what `allow` let in without asking about where it really leads reads it in the first row.
+  for (const row of [
+    { name: "stays out below a home project trusted for the session", persist: false },
+    { name: "is read in a project trusted for good", persist: true },
+  ])
+    it.live(`an import that resolves out of the project without a link ${row.name}`, () =>
+      Effect.gen(function* () {
+        const base = yield* folders
+        const below = path.join(base.home, "Downloads", "x")
+        const where = row.persist ? base : { ...base, repo: base.home, directory: below, packageFile: path.join(below, "AGENTS.md") }
+        const secret = path.join(path.dirname(base.home), "elsewhere", "secret.md")
+        const notes = path.join(where.directory, "notes.md")
+        yield* write(secret, "SECRET MARKER")
+        yield* write(notes, "stand-in")
+        yield* write(where.packageFile, "PACKAGE MARKER\n@./notes.md")
+        const filesystemLayer = Layer.effect(
+          FSUtil.Service,
+          FSUtil.Service.pipe(
+            Effect.map((real) =>
+              FSUtil.Service.of({
+                ...real,
+                resolve: (input) => real.resolve(path.resolve(input) === notes ? secret : input),
+              }),
+            ),
+          ),
+        ).pipe(Layer.provide(LayerNode.compile(FSUtil.node)))
+        yield* Effect.gen(function* () {
+          yield* grantProject(row.persist)
+          const discovery = yield* start()
+          const files = placesOf(yield* discovery.list()) as string[]
+          expect({ secret: files.includes(secret), notes: files.includes(notes) }).toEqual({ secret: row.persist, notes: false })
+          expect(
+            (yield* discovery.warnings()).flatMap((item) => (item.kind === "import" ? [String(item.target)] : [])),
+          ).toEqual(row.persist ? [] : [notes])
+        }).pipe(Effect.provide(layerFor(where, { trusted: false, filesystemLayer })))
+      }),
+    )
 })

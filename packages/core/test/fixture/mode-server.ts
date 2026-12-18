@@ -24,6 +24,7 @@ import { SessionRestart } from "@orbit/core/session/execution/restart"
 import { SessionProjector } from "@orbit/core/session/projector"
 import { SessionRunnerModel } from "@orbit/core/session/runner/model"
 import { SessionStore } from "@orbit/core/session/store"
+import { WorkspaceTrust } from "@orbit/core/workspace-trust"
 import { LayerNode } from "@orbit/util/effect/layer-node"
 import { Global } from "@orbit/util/global"
 import { repository } from "./git"
@@ -90,6 +91,8 @@ export const modeServer = (
       PermissionMode.probeNode,
       PermissionMode.bootNode,
       LocationServiceMap.node,
+      // Listed so that a test can grant a folder in the store without opening a Location there.
+      WorkspaceTrust.node,
     ]),
     [
       Database.node.replace(Database.configured({ path: path.join(root, "orbit.sqlite") })),

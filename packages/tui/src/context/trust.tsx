@@ -146,7 +146,8 @@ export const { use: useTrust, provider: TrustProvider, context: TrustContext } =
 
     // While the dialog's own grant waits for its answer. The server sends trust.updated as soon as the folder is trusted,
     // before the folder's plugins and providers have started again, and the grant answers only once they have; so a read
-    // that already says trusted does not close the dialog while its grant waits, and the answer does.
+    // that already says trusted does not close the dialog while its grant waits, and the answer does. A folder whose
+    // Location is still starting is not waited for: its config hears the grant and reads the folder again as it starts.
     const [granting, setGranting] = createSignal(false)
 
     // A choice is for `target`, the folder the dialog was opened for.
