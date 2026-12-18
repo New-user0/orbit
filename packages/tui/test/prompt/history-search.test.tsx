@@ -264,7 +264,8 @@ test("selecting an entry whose large paste was not kept warns before it is sent"
 })
 
 // sweep-m6-a-tui-pickers (class 9, FU-M2-004): a stashed prompt holds whatever was pasted into it, so the stash list
-// draws its first line written out. The plain entry is the control. Mutation: drop `plain` in `dialog-stash.tsx`.
+// draws its first line written out. The plain entry is the control.
+// Mutations: drop `plain` in `dialog-stash.tsx`, or apply it after the cut instead of before it.
 test("the stash list draws a pasted entry with its control characters written out", async () => {
   takeDraft(undefined)
   await using state = await tmpdir()
@@ -273,7 +274,9 @@ test("the stash list draws a pasted entry with its control characters written ou
   // The stash is read when the app starts.
   await writeFile(
     path.join(state.path, "prompt-stash.jsonl"),
-    entry("pasted a\u001b]0;pwn\u0007b\u202ec\u009bd", 1_000) + entry("plain stashed prompt", 2_000),
+    entry("pasted a\u001b]0;pwn\u0007b\u202ec\u009bd", 1_000) +
+      entry("plain stashed prompt", 2_000) +
+      entry("z".repeat(46) + "\u001b]0;pwn\u0007end", 3_000),
   )
   await using setup = await createAppFixture({ state: state.path, config: { animations: false } })
   await setup.ready
@@ -287,4 +290,6 @@ test("the stash list draws a pasted entry with its control characters written ou
   const frame = await setup.waitForFrame((frame) => frame.includes("plain stashed prompt") && frame.includes("pasted"))
   expect(frame.split("\n").join("")).not.toMatch(/\p{C}/u)
   expect(frame).toContain("pasted a\\x1b]0;pwn\\x07b\\u{202e}c\\x9bd")
+  // It is written out before the preview is cut at 50 characters, so the cut falls in the escape, not before it.
+  expect(frame).toContain("z".repeat(46) + "\\x1…")
 })

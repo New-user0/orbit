@@ -4,9 +4,9 @@ import { directory, json } from "./fixture/tui-client"
 
 // sweep-m6-a-tui-pickers (reference update of 2 Dec): `/version` shows the version this terminal UI runs, the one the
 // command line hands it and `orb --version` prints (`ORBIT_VERSION`, packages/cli/src/version.ts). The session screen
-// shows it in its banner, once, before the command runs (the control). Mutation: drop the command's registration in `app.tsx`.
+// shows it in its banner, once, before the command runs (the control). Mutations: drop the command's registration in `app.tsx`, or the `plain` on the version.
 
-const version = "9.8.7-pickers"
+const plainVersion = "9.8.7-pickers"
 const location = { directory, project: { id: "project", directory, canonical: directory } }
 const session = {
   id: "ses_version",
@@ -20,7 +20,12 @@ const session = {
   time: { created: 0, updated: 0 },
 }
 
-test("/version shows Orbit's version", async () => {
+test.each([
+  ["", plainVersion, plainVersion],
+  [" hostile", "1.2\u001b]0;pwn\u0007x\u202ey", "1.2\\x1b]0;pwn\\x07x\\u{202e}y"],
+  // The toast keeps a line break; the command shows the version on one line, as `plain` does.
+  [" multi-line", "1.3\nsecond", "1.3\\nsecond"],
+])("/version shows Orbit's version%s", async (_label, version, written) => {
   await using setup = await createAppFixture({
     width: 120,
     version,
@@ -41,7 +46,7 @@ test("/version shows Orbit's version", async () => {
   })
   await setup.waitForFrame((frame) => promptReady(frame))
   // The pinned banner names the version already; the command shows it once more.
-  const shown = (frame: string) => frame.split("\n").filter((row) => row.includes(version)).length
+  const shown = (frame: string) => frame.split("\n").filter((row) => row.includes(`Orbit ${written}`)).length
   const before = shown(setup.captureCharFrame())
   await setup.mockInput.typeText("/version")
   await setup.waitForFrame((frame) => frame.includes("› /version") && /┃ \/\S/.test(frame))

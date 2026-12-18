@@ -303,6 +303,7 @@ const hostileWritten = "a\\x1b]0;pwn\\x07b\\u{202e}c\\x9bd"
 const hostileTitle = "Title " + hostile
 const exported = [
   conversation[0],
+  { ...conversation[0], id: "msg_0001b", text: "USER" + hostile },
   {
     ...conversation[1],
     content: [
@@ -352,7 +353,7 @@ async function transcript(command: string, keys: (setup: Awaited<ReturnType<type
     },
     answer: (request) =>
       request.path === `/api/experimental/session/${sessionID}/export`
-        ? json({ data: { info: { ...session, title: hostileTitle }, messages: exported } })
+        ? json({ data: { info: { ...session, id: sessionID + hostile, title: hostileTitle }, messages: exported } })
         : undefined,
   })
   await setup.waitForFrame((frame) => frame.includes("Renamed it."))
@@ -368,7 +369,7 @@ test("the Markdown transcript writes out control characters from every message p
   const text = await transcript("/copy", async () => {})
   // No character of category C is left apart from the line breaks and the tab of the tool's output.
   expect(text.replace(/[\n\t]/g, "")).not.toMatch(/\p{C}/u)
-  for (const part of ["Title ", "REASON", "TEXT", "tool", "INPUT", "OUT", "SHELL", "SHOUT"])
+  for (const part of ["Title ", "USER", "ses_rewind", "REASON", "TEXT", "tool", "INPUT", "OUT", "SHELL", "SHOUT"])
     expect(text).toContain(part + hostileWritten)
   expect(text).toContain("\n\tindented")
   // The control: plain text is written as it was.

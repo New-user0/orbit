@@ -91,8 +91,8 @@ test.each([
 })
 
 // sweep-m6-a-tui-pickers (FU-M4-198): the / picker pads each name to the widest one, as the terminal draws it, so the
-// descriptions start in one column whatever the names hold: a short name, a long one and one of two-cell characters.
-// Mutations: pad by the name's UTF-16 length again, or draw the padded name through `plain`, which trims the padding.
+// descriptions start in one column whatever the names hold: a short name, a long one, two of two-cell characters and one with a control character.
+// Mutations: pad by the name's UTF-16 length again, take the widest by length, leave the name unescaped before padding, or draw the padded name through `plain`, which trims the padding.
 test("command descriptions start in one column", async () => {
   await using setup = await createAppFixture({
     width: 120,
@@ -104,6 +104,10 @@ test("command descriptions start in one column", async () => {
             { name: "zza", description: "desc-one" },
             { name: "zzabcdef", description: "desc-two" },
             { name: "zz漢字", description: "desc-three" },
+            // Widest as drawn (19 cells with the slash) though shorter than the built-in commands in characters.
+            { name: "zz漢字漢字漢字漢字", description: "desc-four" },
+            // Control characters are drawn four cells each, so the padding counts them as written out.
+            { name: "zz\u001b[2Jx", description: "desc-five" },
           ],
         })
     },
@@ -112,10 +116,10 @@ test("command descriptions start in one column", async () => {
   await setup.waitForFrame((frame) => promptReady(frame))
   await setup.mockInput.typeText("/zz")
   const frame = await setup.waitForFrame((frame) =>
-    ["desc-one", "desc-two", "desc-three"].every((text) => frame.includes(text)),
+    ["desc-one", "desc-two", "desc-three", "desc-four", "desc-five"].every((text) => frame.includes(text)),
   )
   const rows = frame.split("\n")
-  const columns = ["desc-one", "desc-two", "desc-three"].map((text) => {
+  const columns = ["desc-one", "desc-two", "desc-three", "desc-four", "desc-five"].map((text) => {
     const row = rows.find((row) => row.includes(text))!
     return stringWidth(row.slice(0, row.indexOf(text)))
   })

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { mkdir, realpath, writeFile } from "node:fs/promises"
+import { mkdir, realpath, symlink, writeFile } from "node:fs/promises"
 import path from "node:path"
 import type { TerminalColors } from "@opentui/core"
 import { allThemes, hasTheme, getOrbitTheme, parseTheme, resolveTheme } from "../src/theme"
@@ -219,4 +219,36 @@ test("a theme file that does not parse is reported with its name written out", a
   // The control: the plain file is named as it is.
   const plainFile = path.join(tmp.path, "themes", "plain.json")
   expect(lines.find((line) => line.includes("plain.json"))).toContain(`Skipping ${plainFile}: `)
+})
+
+// sweep-m6-a-tui-pickers (class 9, FU-M3-374): a `themes` folder that links to a network share is skipped with one line
+// that names it, and the clone chose the name of the folder above it. Windows only: no other system has a share to link
+// to, and `LinkShare.ofSync` answers nothing there. The link only needs to be read, so its target names a host that
+// does not exist. Mutation: drop `plain` on the file in `skipShare`.
+test.skipIf(process.platform !== "win32")("a themes folder that leads to a share is reported with its name written out", async () => {
+  await using tmp = await tmpdir()
+  const folder = path.join(tmp.path, "a‮b")
+  await mkdir(folder)
+  await symlink("\\\\nohost.invalid\\share\\themes", path.join(folder, "themes"), "dir")
+  const child = Bun.spawn(
+    [
+      process.execPath,
+      "-e",
+      "const { discoverThemes } = await import(process.env.DISCOVERY); await discoverThemes([process.env.THEMES])",
+    ],
+    {
+      env: {
+        ...process.env,
+        DISCOVERY: Bun.pathToFileURL(path.join(import.meta.dir, "../src/theme/discovery.ts")).href,
+        THEMES: folder,
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+    },
+  )
+  const [stderr, code] = await Promise.all([new Response(child.stderr).text(), child.exited])
+  expect(code).toBe(0)
+  const lines = stderr.split(/\r?\n/).filter((line) => line.startsWith("Skipping "))
+  expect(lines).toHaveLength(1)
+  expect(lines[0]).toBe(`Skipping ${tmp.path}${path.sep}a\\u{202e}b${path.sep}themes: it leads to a network share`)
 })
