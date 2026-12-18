@@ -1,4 +1,5 @@
 import { EditBuffer, type WidthMethod } from "@opentui/core"
+import { putOwn } from "../util/put"
 
 const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" })
 
@@ -21,7 +22,7 @@ function graphemeCells(grapheme: string, method: WidthMethod) {
   const known = cache.get(grapheme)
   if (known !== undefined) return known
   const probe = (probes[method] ??= EditBuffer.create(method))
-  probe.setText(grapheme)
+  putOwn(probe, grapheme)
   probe.setCursor(0, Number.MAX_SAFE_INTEGER)
   const measured = probe.getCursorPosition().offset
   cache.set(grapheme, measured)

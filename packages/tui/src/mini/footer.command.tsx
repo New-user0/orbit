@@ -30,6 +30,7 @@ import type {
   RunProvider,
 } from "./types"
 import { matchMiniVerbosity, verbosityChange, verbosityLabel } from "./verbosity"
+import { putOwn } from "../util/put"
 
 type PanelEntry = RunFooterMenuItem & {
   category: string
@@ -256,7 +257,7 @@ function createSearchablePanelController<T extends PanelEntry>(input: {
     if (ctrl && name === "u") {
       event.preventDefault()
       setQuery("")
-      field?.setText("")
+      if (field) putOwn(field, "")
     }
   })
 

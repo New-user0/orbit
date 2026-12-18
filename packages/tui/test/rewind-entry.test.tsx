@@ -977,6 +977,8 @@ type Cell = {
   inbox?: unknown[]
   revert?: string
   running?: boolean
+  /** The server answers the message list this many ms late, so Esc has to wait for the transcript to be drawn. */
+  late?: number
   /** The prompt the message dialog is opened on, or what the timeline is filtered by. */
   target?: string
   /**
@@ -992,6 +994,13 @@ type Cell = {
 
 const matrix: Cell[] = [
   { entry: "Esc twice", row: "a delivered prompt", expect: "list", shows: prompts },
+  {
+    entry: "Esc twice",
+    row: "a delivered prompt whose messages arrive late",
+    late: 1500,
+    expect: "list",
+    shows: prompts,
+  },
   { entry: "Esc twice", row: "a prompt waiting to steer", inbox: [waiting("steer")], expect: "none" },
   { entry: "Esc twice", row: "a prompt waiting in the queue", inbox: [waiting("queue")], expect: "none" },
   {
@@ -1361,13 +1370,23 @@ test.each(matrix)("$entry on $row", async (cell) => {
     running: cell.running,
     messages: cell.messages,
     revert: cell.revert,
-    answer: (request) => (request.path.endsWith("/inbox") ? json({ data: cell.inbox ?? [] }) : undefined),
+    answer: (request) => {
+      if (request.path.endsWith("/inbox")) return json({ data: cell.inbox ?? [] })
+      if (cell.late && request.path.endsWith("/message"))
+        return Bun.sleep(cell.late).then(() =>
+          json({ data: [...(cell.messages ?? conversation)].reverse(), cursor: {} }),
+        )
+      return undefined
+    },
   })
   // A running session is ready once its interrupt hint shows (an interrupted reply's footer also says "interrupted"); a
-  // waiting prompt once the transcript draws it.
+  // waiting prompt once the transcript draws it. The title shows before the messages arrive, and Esc pressed before then
+  // changes nothing (the picker has no prompt to list), so a conversation is ready once its first prompt is drawn.
+  const drawn = cell.revert !== "msg_0001" && cell.messages?.length !== 0
   await setup.waitForFrame(
     (frame) =>
       frame.includes("Rewind fixture") &&
+      (!drawn || frame.includes("Add the parser")) &&
       (!cell.running || frame.includes("esc interrupt")) &&
       (!cell.inbox?.length || frame.includes("Waiting prompt")),
     { maxPasses: 200 },

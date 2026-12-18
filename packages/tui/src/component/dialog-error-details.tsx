@@ -45,9 +45,10 @@ export function DialogErrorDetails(props: {
     route.navigate({
       type: "home",
       location: location.ref,
-      prompt: {
+      initialPrompt: {
         ...emptyPrompt(),
-        text: errorDetails(props).prompt,
+        // The error is a plugin's, a server's or a provider's text (class 9): the draft holds it written out.
+        text: bodyText(errorDetails(props).prompt),
       },
     })
     dialog.clear()

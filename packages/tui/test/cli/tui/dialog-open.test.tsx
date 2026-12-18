@@ -294,6 +294,13 @@ test("loads Git worktrees only when drilling into the canonical project", async 
     expect(worktrees).toContain("●")
     expect(worktrees.indexOf("Orbit")).toBeLessThan(worktrees.indexOf("current-branch"))
     expect(worktrees.indexOf("current-branch")).toBeLessThan(worktrees.indexOf("other-branch"))
+    // the footers are padded so the paths start in one column; escaping them must not trim that padding
+    const pathColumns = worktrees
+      .split("\n")
+      .map((line) => line.indexOf(path.resolve("/tmp/orbit/")))
+      .filter((column) => column >= 0)
+    expect(pathColumns.length).toBe(3)
+    expect(new Set(pathColumns).size).toBe(1)
 
     await fixture.app.mockInput.typeText("other-branch")
     fixture.app.mockInput.pressEnter()

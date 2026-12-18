@@ -17,18 +17,29 @@ export function formLabel(field: FormField) {
   return bodyText(field.title ?? (field.type === "external" ? field.url : field.key))
 }
 
+/**
+ * The answers a form starts with: each field's default. A default is the text of whoever asked (a server, an MCP server,
+ * a tool), not the person's, and a string one that is not one of the field's choices goes into a text box, so it is
+ * written out here (class 9), where both the full-screen form and Mini's take it. What is drawn is what is sent.
+ */
 export function formInitialValues(fields: ReadonlyArray<FormField>) {
+  const initial = (field: FormAnswerField) =>
+    field.type === "string" &&
+    typeof field.default === "string" &&
+    !field.options?.some((option) => option.value === field.default)
+      ? bodyText(field.default)
+      : field.default
   return {
     answers: Object.fromEntries(
       fields.flatMap((field) =>
-        isFormAnswerField(field) && field.default !== undefined ? [[field.key, field.default]] : [],
+        isFormAnswerField(field) && field.default !== undefined ? [[field.key, initial(field)]] : [],
       ),
     ) as Record<string, FormValue | undefined>,
     custom: Object.fromEntries(
       fields.flatMap((field) => {
         if (field.type !== "string" || !field.options || !field.custom || typeof field.default !== "string") return []
         if (field.options.some((option) => option.value === field.default)) return []
-        return [[field.key, field.default]]
+        return [[field.key, bodyText(field.default)]]
       }),
     ) as Record<string, string>,
   }

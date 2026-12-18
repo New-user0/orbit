@@ -26,6 +26,7 @@ import { usePermission } from "./permission"
 import { useLocation } from "./location"
 import { useLog } from "./log"
 import { parse } from "../util/model"
+import { plain } from "@orbit/util/plain"
 
 export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
   name: "Local",
@@ -422,8 +423,9 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
           const provider = providers()?.find((item) => item.id === value.providerID)
           const info = models()?.find((item) => item.providerID === value.providerID && item.id === value.modelID)
           return {
-            provider: provider?.name ?? value.providerID,
-            model: info?.name ?? `${value.modelID} (unavailable)`,
+            // Provider and model names come from config and provider catalogs, and the prompt and Home draw them as they are.
+            provider: plain(provider?.name ?? value.providerID),
+            model: plain(info?.name ?? `${value.modelID} (unavailable)`),
             reasoning: (info?.variants?.length ?? 0) !== 0,
           }
         }),
