@@ -16,6 +16,7 @@ import { State } from "./state.js"
 import { IntegrationConnection } from "./integration/connection.js"
 import { Credential } from "@orbit/schema/credential"
 import { Location } from "./location.js"
+import { ConfigVariable } from "./config/variable.js"
 import { freeze } from "immer"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
@@ -112,7 +113,7 @@ export const loadPackage = Effect.fn("Provider.loadPackage")(function* (input: s
   if (specifier.startsWith("file://")) return yield* importPackage(specifier, specifier)
   // On Windows `\pkg\x.js` and `/pkg/x.js` count as absolute but name no drive, so the file they load would depend on the
   // drive of the working folder (class 4). Only a path with a drive letter or a UNC path loads.
-  if (process.platform === "win32" && /^[\\/](?![\\/])/.test(specifier)) {
+  if (ConfigVariable.driveless(specifier)) {
     return yield* new LoadError({
       package: specifier,
       cause: new Error(`Provider package ${plain(specifier)} names no drive; write its path with the drive letter`),
