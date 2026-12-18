@@ -242,7 +242,10 @@ describe.skipIf(process.platform !== "win32")("a config path with no fixed place
   // One location whose config names a plugin, a skill folder and a reference in each spelling. A plugin writes a marker
   // when it is imported and a skill folder holds one skill, so what loaded shows in the marker and the listings. A refused
   // plugin is reported as failed with its path, and is passed on by the plugin source scan unread and unwatched; a refused
-  // skill folder or reference is left out with a warning that names it.
+  // skill folder or reference is left out with a warning that names it. Two more rooted plugin paths name what the scan
+  // would drop if it read them: a file (mutation: the scan's `isFile` step asking `path.isAbsolute` drops it as "must be a
+  // directory") and a folder with no entry (mutation: the scan's entrypoint step asking `path.isAbsolute` drops it). Each
+  // is reported as failed all the same.
   it.live(
     "plugin, skill folder and reference: the spellings with no fixed place load nothing and are reported by path",
     () =>
@@ -280,6 +283,13 @@ describe.skipIf(process.platform !== "win32")("a config path with no fixed place
         // The string form of `\x`, in a folder of its own so that only it can bring its warning. A string without a
         // drive letter, `.`, `/` or `~` in front reads as a git repository, so this one was dropped with no warning.
         const stringBack = spellings(path.join(directory.path, "references", "string-back"), directory.path).back
+        const single = path.join(directory.path, "plugins", "single.ts")
+        const empty = path.join(directory.path, "plugins", "empty")
+        yield* Effect.promise(async () => {
+          await Bun.write(single, `${marked(marker, "plugin single")}export default { id: "plugin-single", async setup() {} }\n`)
+          await fs.mkdir(empty, { recursive: true })
+        })
+        const unread = [spellings(single, directory.path).back, spellings(empty, directory.path).back]
         yield* Effect.promise(() =>
           fs.mkdir(path.join(directory.path, "references", "string-back"), { recursive: true }),
         )
@@ -288,7 +298,11 @@ describe.skipIf(process.platform !== "win32")("a config path with no fixed place
             path.join(project, ".orbit", "orbit.json"),
             JSON.stringify({
               // The plugin source scan and the skill scan read no device path, so only references have a device control.
-              plugins: [...places.filter((place) => place.spelling !== "device").map((place) => place.plugin), hostile],
+              plugins: [
+                ...places.filter((place) => place.spelling !== "device").map((place) => place.plugin),
+                hostile,
+                ...unread,
+              ],
               skills: places.filter((place) => place.spelling !== "device").map((place) => place.skills),
               // The object form of each spelling, and the string forms of `/x` and `\x`. The string form of a drive
               // path is pinned in the row below.
@@ -343,11 +357,15 @@ describe.skipIf(process.platform !== "win32")("a config path with no fixed place
         expect(
           failed.filter((item) => !item.error.includes("hostile")).toSorted((a, b) => a.error.localeCompare(b.error)),
         ).toEqual(
-          places
-            .filter((place) => refused.some((spelling) => spelling === place.spelling))
-            .map((place) => ({
-              source: { type: "local" as const, path: place.plugin },
-              error: `Plugin path ${plain(place.plugin)} names no drive, or no root after its drive; write it in full with the drive letter`,
+          [
+            ...places
+              .filter((place) => refused.some((spelling) => spelling === place.spelling))
+              .map((place) => place.plugin),
+            ...unread,
+          ]
+            .map((plugin) => ({
+              source: { type: "local" as const, path: plugin },
+              error: `Plugin path ${plain(plugin)} names no drive, or no root after its drive; write it in full with the drive letter`,
             }))
             .toSorted((a, b) => a.error.localeCompare(b.error)),
         )
