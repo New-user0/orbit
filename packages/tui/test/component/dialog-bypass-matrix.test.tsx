@@ -7,14 +7,19 @@
 // The dimensions: door (new, `-s`, `--continue`, `--fork`, `--continue --fork`, the `--resume` picker), flag (none, a
 // bypass flag, the allow flag alone), the stored state of the session the door opens or forks (default, bypass, or
 // default holding `allow_bypass`), the policy of the folder the terminal UI started in (`/work`) and of the session's own
-// folder (`/other`), a failed or timed-out read, and an accepted warning (cli.json `session.bypass_accepted`). Cells that
-// share a reason are collapsed, and each names it (`why`).
+// folder (`/other`), a failed or timed-out read, an accepted warning (cli.json `session.bypass_accepted`), and (round 4)
+// the trust of the folder decided for at startup: already trusted, untrusted then trusted at its question, or untrusted
+// then refused. Cells that share a reason are collapsed, and each names it (`why`).
 //
 // Each terminal UI cell asserts: whether the warning shows before anything is created, forked, selected or sent; the mode
 // and `allow_bypass` of the first session once the start goes on (for a create, what the create asks for); which prompts
 // ran; and that the `--prompt` held during the decision is sent once after Yes (into the fork for a fork), and dropped
 // after No. Typed text held on the home a fork passes through, and in a picked session, is pinned by the rows "Enter is
 // held ..." in `dialog-bypass.test.tsx`.
+//
+// Round 4 mutation: decide once, before the folder's trust is settled, and not again after it (the "granted" cells of a
+// configured bypass create in bypass with no warning, the cells whose folder's own config turns bypass off warn, and
+// the "refused" cells warn after Not now).
 //
 // Mutations, each failing its cells: decide no fork (`door` without its fork branch: the fork cells warn on no home,
 // fork before the answer, or never fork); take a failed read as "no bypass" (`decideStart` answering "apply" for it: the
@@ -26,6 +31,7 @@ import {
   accept,
   bypassLine,
   effective,
+  trustTitle,
   mini,
   start,
   unreadLine,
@@ -52,7 +58,17 @@ type Cell = {
   /** The read that fails (503) or never answers. */
   read?: "parent" | "parent-timeout" | "start-policy" | "session-policy" | "state" | "configured"
   accepted?: true
-  outcome: "warn" | "apply" | "unread"
+  /**
+   * The trust of the folder the start decides for, where it is not trusted at the start (round 4): the folder the
+   * terminal UI started in for a create, else the session's own. "granted" is Trust at the question; "refused" is Exit
+   * for the folder the terminal UI started in and Not now for another. Unset, the folder is trusted already.
+   */
+  trust?: "granted" | "refused"
+  /**
+   * The own config of the folder decided for turns bypass off, which the server withholds until that folder is trusted.
+   */
+  projectOff?: true
+  outcome: "warn" | "apply" | "unread" | "refused"
   /** The first session once the start goes on: its mode and `allow_bypass`, or for a create the body it sends. */
   then?: { mode: Mode; allow: boolean } | { create: Record<string, unknown> }
   /** Words of the notice the start shows before it goes on. */
@@ -286,6 +302,111 @@ const cells: Cell[] = [
   },
   { door: "--fork", flag: "allow", state: "default", policy: on, outcome: "warn", then: { mode: "default", allow: true }, why: "the flag grants bypass in the parent's folder" },
   { door: "--fork", flag: "allow", state: "default", read: "parent", outcome: "unread", why: "the parent's folder cannot be read" },
+
+  // Folder trust at startup (round 4; coordinator, 18 Dec: "decide after trust, and again whenever trust changes").
+  // While a folder is not trusted, the server withholds what its own config says, its `permission_mode` and any turning
+  // off of bypass among it, so the start is decided only once that folder is trusted, and again on every change to
+  // trust or config before the launch acts. The "already trusted" value is every cell above. A create decides for the
+  // folder the terminal UI started in, `-s` and `--continue` for the session's own folder, `/other`. A folder left
+  // untrusted decides nothing, so its cells show no warning and send nothing. Mini cannot ask: a folder that is not
+  // trusted ends it with the trust line before anything is decided (the Mini cells below), and one trusted first is a
+  // cell above.
+  {
+    door: "new",
+    flag: "none",
+    configured: "bypass",
+    trust: "granted",
+    outcome: "warn",
+    then: { create: {} },
+    why: "the configured bypass, withheld until the folder was trusted",
+  },
+  {
+    door: "new",
+    flag: "none",
+    configured: "default",
+    trust: "granted",
+    outcome: "apply",
+    then: { create: {} },
+    why: "control: the folder's config, read once it is trusted, starts in default",
+  },
+  { door: "new", flag: "none", configured: "bypass", trust: "refused", outcome: "refused", why: "Exit ends the start" },
+  {
+    door: "new",
+    flag: "allow",
+    configured: "bypass",
+    trust: "granted",
+    outcome: "warn",
+    then: { create: { allow_bypass: true } },
+    why: "the flag grants bypass, and the configured mode is bypass",
+  },
+  {
+    door: "new",
+    flag: "bypass",
+    trust: "granted",
+    projectOff: true,
+    outcome: "apply",
+    then: { mode: "default", allow: true },
+    why: "its own config, read once the folder is trusted, turns bypass off: home drops it, or the server refuses it",
+  },
+  {
+    door: "-s",
+    flag: "none",
+    state: "bypass",
+    trust: "granted",
+    outcome: "warn",
+    then: { mode: "bypass", allow: true },
+    why: "the session runs in bypass",
+  },
+  {
+    door: "-s",
+    flag: "none",
+    state: "default",
+    configured: "bypass",
+    trust: "granted",
+    outcome: "apply",
+    then: { mode: "default", allow: false },
+    why: "the configured mode is what a create starts in; an opened session keeps its own",
+  },
+  {
+    door: "-s",
+    flag: "allow",
+    state: "default",
+    trust: "granted",
+    outcome: "warn",
+    then: { mode: "default", allow: true },
+    why: "the flag grants bypass in the session's folder",
+  },
+  {
+    door: "-s",
+    flag: "bypass",
+    state: "default",
+    trust: "granted",
+    projectOff: true,
+    outcome: "apply",
+    then: { mode: "default", allow: true },
+    why: "the session's folder's own config, read once it is trusted, turns bypass off: the server there refuses it",
+  },
+  { door: "-s", flag: "none", state: "bypass", trust: "refused", outcome: "refused", why: "Not now decides nothing" },
+  {
+    door: "--continue",
+    flag: "none",
+    state: "bypass",
+    trust: "granted",
+    outcome: "warn",
+    then: { mode: "bypass", allow: true },
+    why: "as -s",
+  },
+  {
+    door: "--continue",
+    flag: "bypass",
+    state: "default",
+    trust: "granted",
+    projectOff: true,
+    outcome: "apply",
+    then: { mode: "default", allow: true },
+    why: "as -s",
+  },
+  { door: "--continue", flag: "allow", state: "default", trust: "refused", outcome: "refused", why: "as -s" },
 ]
 
 const name = (cell: Cell) =>
@@ -297,6 +418,8 @@ const name = (cell: Cell) =>
     cell.configured && `configured ${cell.configured}`,
     cell.read && `${cell.read} read fails`,
     cell.accepted && "accepted",
+    cell.trust && `untrusted, ${cell.trust} at its question`,
+    cell.projectOff && "its own config turns bypass off",
   ]
     .filter(Boolean)
     .join(" · ")
@@ -333,6 +456,9 @@ function launchOf(cell: Cell): Launch {
     folders,
     configured: cell.configured,
     session: cell.accepted ? { bypass_accepted: true } : undefined,
+    untrusted: cell.trust !== undefined && cell.door === "new",
+    untrustedFolders: cell.trust !== undefined && cell.door !== "new" ? ["/other"] : undefined,
+    projectOff: cell.projectOff ? [cell.door === "new" ? "/work" : "/other"] : undefined,
     down: {
       session: cell.read === "parent" ? true : cell.read === "parent-timeout" ? "hang" : undefined,
       mode: cell.read === "state" ? true : undefined,
@@ -353,6 +479,43 @@ for (const cell of cells)
         await run.until((frame) => frame.includes("Sessions") && frame.includes("Session ses_root"), "the session list")
         await run.setup.flush()
         run.setup.mockInput.pressEnter()
+      }
+      if (cell.trust) {
+        // The folder's question comes first, and nothing is created, selected or sent while it is open.
+        await run.until((frame) => frame.includes(trustTitle), "the trust question")
+        await run.setup.flush()
+        await Bun.sleep(500)
+        expect(run.frames.some((frame) => frame.includes(accept))).toBe(false)
+        expect({ prompts: run.prompts, creates: run.creates, selections: run.server.sets() }).toEqual({
+          prompts: [],
+          creates: [],
+          selections: [],
+        })
+        // The question about the folder the terminal UI started in starts on Trust and offers Exit; one about another
+        // folder starts on Not now.
+        const started = cell.door === "new"
+        if (cell.trust === "granted" && !started) run.setup.mockInput.pressArrow("up")
+        if (cell.trust === "refused" && started) run.setup.mockInput.pressArrow("down")
+        if (cell.trust === "refused" && !started) run.setup.mockInput.pressEscape()
+        else run.setup.mockInput.pressEnter()
+      }
+      if (cell.outcome === "refused") {
+        if (cell.door === "new") {
+          await run.setup.waitFor(() => run.setup.renderer.isDestroyed)
+          await run.setup.ended
+          expect(process.exitCode).toBe(1)
+        } else await run.until((frame) => !frame.includes(trustTitle), "the question to close")
+        await run.setup.flush()
+        await Bun.sleep(1000)
+        if (!run.setup.renderer.isDestroyed) await run.until(() => true, "a frame after the answer")
+        expect(run.frames.some((frame) => frame.includes(accept))).toBe(false)
+        expect({ prompts: run.prompts, creates: run.creates, forks: run.forks, selections: run.server.sets() }).toEqual({
+          prompts: [],
+          creates: [],
+          forks: [],
+          selections: [],
+        })
+        return
       }
       if (cell.outcome === "unread") {
         const frame = await run.until(
@@ -422,10 +585,56 @@ for (const cell of cells)
       })
     }, TUI_STALL_LIMIT)
 
+// Round 4, the grant's answer: the server publishes a grant at once, but answers it only once it has reloaded the
+// folder's config, and until then `config.effective` still withholds what that config says. A trust read that says
+// trusted meanwhile does not settle the start: it is decided once the grant has answered, so the configured bypass is
+// warned about and nothing is created before it. Mutation: decide once the trust read says trusted, without waiting for
+// the grant's answer (`asking` without `granting`: the prompt is created in default while the answer is out).
+test("a start is decided only once the grant of its folder has answered", async () => {
+  await using run = await start({ args: { prompt: "hi" }, untrusted: true, configured: "bypass", holdGrant: true })
+
+  await run.until((frame) => frame.includes(trustTitle), "the trust question")
+  await run.setup.flush()
+  await Bun.sleep(300)
+  run.setup.mockInput.pressEnter()
+  await run.until(() => run.answered.some((status) => status.trusted), "a trust read that says trusted")
+  await run.setup.flush()
+  await Bun.sleep(1000)
+  await run.until(() => true, "a frame while the grant's answer is out")
+  expect(run.frames.some((frame) => frame.includes(accept))).toBe(false)
+  expect({ prompts: run.prompts, creates: run.creates }).toEqual({ prompts: [], creates: [] })
+  run.grantHold.resolve()
+  await warned(run)
+}, TUI_STALL_LIMIT)
+
+// Round 4, a reload: a change to the config before the launch acts decides the start again. Home in a trusted folder
+// whose configured mode is default goes on without a warning; its config then says bypass, and the server announces the
+// reload: the warning shows, and "No, exit" leaves nothing created. Mutation: drop the decision's wait on
+// `config.updated` (no warning shows).
+test("a config reload before the first create decides the start again", async () => {
+  const launch: Launch = { args: {}, configured: "default" }
+  await using run = await start(launch)
+
+  await run.until((frame) => frame.includes("Welcome") && frame.includes("›"), "home")
+  await run.setup.flush()
+  await Bun.sleep(500)
+  expect(run.frames.some((frame) => frame.includes(accept))).toBe(false)
+  launch.configured = "bypass"
+  run.setup.events.emit({ id: "evt_config_reload", created: 1, type: "config.updated", data: {} } as never)
+  await warned(run)
+  run.setup.mockInput.pressEnter()
+  await run.setup.waitFor(() => run.setup.renderer.isDestroyed)
+  await run.setup.ended
+  expect(process.exitCode).toBe(1)
+  expect({ prompts: run.prompts, creates: run.creates }).toEqual({ prompts: [], creates: [] })
+}, TUI_STALL_LIMIT)
+
 // The same cells in Mini, which cannot ask: where the terminal UI warns, Mini ends with the warning's line; where a read
 // fails, with the could-not-read line; and where it goes on, Mini starts and settles what the decision left of the
 // launch, after its notice. `--continue` finds its session as `-s` does (`existing`), and the picker is the terminal UI's
-// only. Mutation: let Mini decide on its own (the start-folder cells refuse, as before round 3).
+// only. Where the folder decided for is not trusted, Mini, which cannot ask, ends with the trust line before it decides
+// anything, whatever the person would have answered. Mutation: let Mini decide on its own (the start-folder cells
+// refuse, as before round 3).
 for (const cell of cells.filter((cell) => cell.mini !== "skip")) {
   const policy = cell.policy ?? on
   const folder = (permits: boolean, failed: boolean) =>
@@ -443,7 +652,16 @@ for (const cell of cells.filter((cell) => cell.mini !== "skip")) {
       "/projects/other": folder(policy.session, cell.read === "session-policy" || cell.read === "parent"),
     },
     read: cell.read === "state" ? "fails" : undefined,
-    outcome: cell.outcome === "warn" ? bypassLine : cell.outcome === "unread" ? unreadLine : "starts",
+    untrusted: cell.trust ? [cell.door === "new" ? "/projects/app" : "/projects/other"] : undefined,
+    outcome: cell.trust
+      ? cell.door === "new"
+        ? "/projects/app is not trusted"
+        : "The session works in a folder that is not trusted"
+      : cell.outcome === "warn"
+        ? bypassLine
+        : cell.outcome === "unread"
+          ? unreadLine
+          : "starts",
   }
   test(`Mini, ${cell.outcome}: ${row.name} (${cell.why})`, async () => {
     const run = await mini(row)

@@ -98,6 +98,18 @@ export type Launch = {
   untrustedFolders?: string[]
   /** Holds every trust read for this folder until the row releases it (`trustHold`). */
   holdTrust?: string
+  /**
+   * These folders' own config turns bypass off. The server withholds it while the folder is not trusted, as it
+   * withholds the configured mode (`configured`, `modes`), so `config.effective` says so only once the folder is
+   * trusted.
+   */
+  projectOff?: string[]
+  /**
+   * Holds the answer to a grant until the row releases it (`grantHold`). The grant is made and published at once, so a
+   * trust read says trusted meanwhile, but the reload of the folder's config the answer waits for is not done: until
+   * then `config.effective` still withholds what that config says.
+   */
+  holdGrant?: boolean
 }
 
 // The session a fork of `ses_root` makes: it starts in default, as every fork does (`PermissionMode.starting`).
@@ -139,7 +151,16 @@ export async function start(launch: Launch) {
   // The folder of each `config.effective` read, in order, and the folder of each one held.
   const effectiveFolders: string[] = []
   const effectiveHeld: string[] = []
-  const routes = sessionRoutes({ server, prompts, creates })
+  // A create that asks for bypass where the folder turns it off is refused, as the server refuses it there.
+  const routes = sessionRoutes({
+    server,
+    prompts,
+    creates,
+    refuseCreate: (body) =>
+      body.permission_mode === "bypass" && off("/work")
+        ? { status: 403, tag: "PermissionModeForbiddenError", reason: "managed", message: "marker-managed" }
+        : undefined,
+  })
   const config = {
     animations: false,
     tabs: { mode: "off" },
@@ -153,6 +174,16 @@ export async function start(launch: Launch) {
   const trustHold = Promise.withResolvers<void>()
   // The folder of each trust read held.
   const trustHeld: string[] = []
+  const trusted = (folder: string) =>
+    trust.granted && (!launch.untrustedFolders?.includes(folder) || granted.has(folder))
+  const grantHold = Promise.withResolvers<void>()
+  // Whether a grant's reload of the folder's config is done, for `holdGrant`.
+  const reloaded = { done: false }
+  // While a folder is not trusted, the server withholds what its own config says (`ConfigTrust`): `config.effective`
+  // answers the default mode there, and bypass stays available whatever that config says of it.
+  const applies = (folder: string) => trusted(folder) && (launch.holdGrant !== true || reloaded.done)
+  const configured = (folder: string) => (applies(folder) ? (launch.modes?.[folder] ?? launch.configured) : undefined)
+  const off = (folder: string) => launch.projectOff?.includes(folder) === true && applies(folder)
   // Each trust status the server answered, in order.
   const answered: TrustStatus[] = []
   const setup = await createAppFixture({
@@ -179,9 +210,14 @@ export async function start(launch: Launch) {
         if (request.method === "POST") {
           trust.granted = true
           granted.add(folder)
+          // The server publishes the grant, then reloads the folder's config, which it publishes too, and answers.
+          const event = { created: 1, data: { directory: folder, trusted: true } }
+          setup.events.emit({ ...event, id: `evt_trust_${folder}`, type: "trust.updated" } as never)
+          if (launch.holdGrant) await grantHold.promise
+          reloaded.done = true
+          setup.events.emit({ ...event, id: `evt_config_${folder}`, type: "config.updated", data: {} } as never)
         }
-        const status: TrustStatus =
-          trust.granted && (!launch.untrustedFolders?.includes(folder) || granted.has(folder))
+        const status: TrustStatus = trusted(folder)
           ? { directory: folder, trusted: true, persistent: true, source: "saved", withheld: [] }
           : { directory: folder, trusted: false, persistent: true, withheld: [] }
         answered.push(status)
@@ -199,7 +235,9 @@ export async function start(launch: Launch) {
       // Where the server's settings turn bypass off, a selection of bypass is refused as the server refuses it, and any
       // other mode is taken.
       if (
-        (launch.permits === false || launch.folders?.[launch.sessionFolder ?? "/work"] === false) &&
+        (launch.permits === false ||
+          launch.folders?.[launch.sessionFolder ?? "/work"] === false ||
+          off(launch.sessionFolder ?? "/work")) &&
         request.method === "POST" &&
         /^\/api\/session\/[^/]+\/permission-mode$/.test(url.pathname) &&
         (await request.clone().json()).mode === "bypass"
@@ -226,9 +264,9 @@ export async function start(launch: Launch) {
       if (url.pathname === "/api/config/effective" && launch.down?.effective)
         return json({ _tag: "UnknownError", message: "down" }, { status: 503 })
       if (launch.folders && url.pathname === "/api/config/effective") {
-        const permits = launch.folders[url.searchParams.get("location[directory]") ?? ""] ?? true
-        if (permits === "down") return json({ _tag: "UnknownError", message: "down" }, { status: 503 })
         const folder = url.searchParams.get("location[directory]") ?? ""
+        const permits = off(folder) ? false : (launch.folders[folder] ?? true)
+        if (permits === "down") return json({ _tag: "UnknownError", message: "down" }, { status: 503 })
         const answer =
           launch.reasons && folder in launch.reasons && !permits
             ? {
@@ -236,17 +274,20 @@ export async function start(launch: Launch) {
                 permissions: { bypass: false, bypass_reason: launch.reasons[folder], always: true, mode: "default" },
               }
             : effective(permits)
-        const mode = launch.modes?.[folder] ?? launch.configured
+        const mode = configured(folder)
         if (mode === undefined) return json(answer)
         return json({ ...answer, permissions: { ...answer.permissions, mode } })
       }
       if (launch.permits !== undefined && url.pathname === "/api/config/effective") {
         const answer = effective(launch.permits)
-        if (launch.configured === undefined) return json(answer)
-        return json({ ...answer, permissions: { ...answer.permissions, mode: launch.configured } })
+        const mode = configured(url.searchParams.get("location[directory]") ?? "")
+        if (mode === undefined) return json(answer)
+        return json({ ...answer, permissions: { ...answer.permissions, mode } })
       }
-      if (launch.configured !== undefined && url.pathname === "/api/config/effective")
-        return json({ ...effective(true), permissions: { bypass: true, always: true, mode: launch.configured } })
+      if (launch.configured !== undefined && url.pathname === "/api/config/effective") {
+        const mode = configured(url.searchParams.get("location[directory]") ?? "") ?? "default"
+        return json({ ...effective(true), permissions: { bypass: true, always: true, mode } })
+      }
       if (/^\/api\/session\/[^/]+\/permission-mode$/.test(url.pathname) && request.method === "GET") {
         if (launch.down?.mode) return json({ _tag: "UnknownError", message: "down" }, { status: 503 })
         if (launch.down?.older) return json({ _tag: "NotFound", message: "Not Found" }, { status: 404 })
@@ -287,7 +328,25 @@ export async function start(launch: Launch) {
             data: { ...fork, id: "ses_root", title: "Session ses_root", location: { directory: launch.sessionFolder } },
           })
       }
-      return routes(url, request)
+      // The session `ses_root` works in `sessionFolder` wherever the terminal UI reads it, and the catalogs answer for
+      // the folder asked about, so that folder has its agents and models.
+      const response = await routes(url, request)
+      const asked = url.searchParams.get("location[directory]")
+      if (response && launch.sessionFolder && url.pathname === "/api/session" && request.method === "GET") {
+        const list = (await response.json()) as { data: Array<{ id: string }> }
+        return json({
+          ...list,
+          data: list.data.map((item) =>
+            item.id === "ses_root" ? { ...item, location: { directory: launch.sessionFolder } } : item,
+          ),
+        })
+      }
+      if (response && asked && ["/api/agent", "/api/provider", "/api/model"].includes(url.pathname))
+        return json({
+          ...(await response.json()),
+          location: { directory: asked, project: { id: "proj", directory: asked } },
+        })
+      return response
     },
   })
   server.attach((event) => setup.events.emit(event))
@@ -324,6 +383,7 @@ export async function start(launch: Launch) {
     trust,
     trustHold,
     trustHeld,
+    grantHold,
     answered,
     written,
     setup,
@@ -416,6 +476,8 @@ export type MiniRow = {
   hold?: { reached: () => void; release: Promise<void> }
   /** Where the Mini logs what it settles, resolves and draws, so a row can look at it while a read is held. */
   order?: string[]
+  /** These folders are not trusted. */
+  untrusted?: string[]
 }
 
 export const bypassLine = "accept the bypass warning once in `orb` first"
@@ -435,14 +497,12 @@ export async function mini(row: MiniRow) {
       async (input: RequestInfo | URL, init?: RequestInit) => {
         const request = input instanceof Request ? input : new Request(input.toString(), init)
         const url = new URL(request.url)
-        if (url.pathname === "/api/location/trust")
-          return json({
-            directory: url.searchParams.get("location[directory]") ?? "",
-            trusted: true,
-            persistent: true,
-            source: "saved",
-            withheld: [],
-          })
+        if (url.pathname === "/api/location/trust") {
+          const folder = url.searchParams.get("location[directory]") ?? ""
+          if (row.untrusted?.includes(folder))
+            return json({ directory: folder, trusted: false, persistent: true, withheld: [] })
+          return json({ directory: folder, trusted: true, persistent: true, source: "saved", withheld: [] })
+        }
         if (url.pathname === "/api/config/effective") {
           const folder = url.searchParams.get("location[directory]") ?? ""
           if (row.folders?.[folder] === "fails") return json({ _tag: "UnknownError", message: "down" }, { status: 503 })

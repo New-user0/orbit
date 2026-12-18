@@ -142,13 +142,29 @@ export function createModeState(input: {
     { equals: (a, b) => a?.key === b?.key },
   )
   const [attempt, setAttempt] = createSignal(0)
+  // What is known of the trust of the folder in view, as `useBypassWarning` reports it, and a count of the config
+  // reloads the server has announced once a decision has read the config. The start is decided only on settled inputs
+  // (§2a.4; coordinator, 18 Dec, round 4): while a folder is not trusted, the server withholds what its config says (its
+  // `permission_mode` among it), so the decision waits until the folder in view is trusted and no question about it is
+  // due, open or waiting for its grant's answer, and it is made again on every later change to that trust, or to the
+  // config it read, before the launch acts. A folder left untrusted ("Not now") decides nothing, so nothing the launch
+  // asks for runs there until it is trusted.
+  const [trusted, setTrusted] = createSignal<boolean>()
+  const [asking, setAsking] = createSignal(false)
+  const [revision, setRevision] = createSignal(0)
+  // Whether a decision has read the config, which a reload then makes stale.
+  let configRead = false
   let deciding: string | undefined
   createEffect(() => {
     const view = door()
-    const key = view && `${view.key} ${attempt()}`
+    // A fork starts in default (`PermissionMode.starting`), so nothing its folder's config withholds can make it bypass:
+    // it is decided at once, on the home it passes through, and that folder's question comes on the home it shows there.
+    const known = view?.door === "fork" ? undefined : { trusted: trusted(), asking: asking() }
+    const key = view && `${view.key} ${attempt()} ${revision()} ${known?.trusted} ${known?.asking}`
     deciding = key
     if (!view) return
     setWarning("deciding")
+    if (known && (known.trusted !== true || known.asking)) return
     let location: LocationRef | undefined
     const given = launch
     void decideStart({
@@ -166,10 +182,12 @@ export function createModeState(input: {
           (error: unknown) => (isSessionNotFoundError(error) ? ("missing" as const) : ("failed" as const)),
         )
       },
-      effective: (directory) =>
-        input.client.api.config
+      effective: (directory) => {
+        configRead = true
+        return input.client.api.config
           .effective({ location: { directory } }, { signal: AbortSignal.timeout(10_000) })
-          .then(folderPermissions, () => "failed" as const),
+          .then(folderPermissions, () => "failed" as const)
+      },
       // Read through the controller, so the indicator shows what was read; the launch's request is sent only once the
       // start goes on (`open`).
       state: async () => {
@@ -218,6 +236,12 @@ export function createModeState(input: {
   }
   onCleanup(input.client.event.on("server.connected", refresh))
   onCleanup(input.client.event.on("config.updated", refresh))
+  // After home's own read has started, so that a read held after the event is that one.
+  onCleanup(
+    input.client.event.on("config.updated", () => {
+      if (configRead) setRevision((value) => value + 1)
+    }),
+  )
   onCleanup(input.client.event.on("session.permission.mode.selected", (event) => controller.selected(event.data.sessionID)))
   onCleanup(controller.close)
 
@@ -257,6 +281,16 @@ export function createModeState(input: {
     },
     /** Decides the view the launch works in again, after a read that decides it failed. */
     retry: () => setAttempt((value) => value + 1),
+    /**
+     * What is known of the trust of the folder in view, which the start's decision waits on: `trusted` is unset until
+     * it is read, and `asking` is set while its question is due, open or waiting for its grant's answer.
+     */
+    trusts(view: { trusted: boolean | undefined; asking: boolean }) {
+      batch(() => {
+        setTrusted(view.trusted)
+        setAsking(view.asking)
+      })
+    },
     /** The session a `--fork` launch forks; it waits for the decision about the folder that session works in. */
     fork(id: string) {
       if (!untrack(acted)) setParent(id)

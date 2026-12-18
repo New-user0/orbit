@@ -99,6 +99,8 @@ export function useBypassWarning(ready: () => boolean) {
   const config = useConfig()
   const toast = useToast()
 
+  // The start is decided only once the folder in view has been read and its question answered (`trusts`).
+  createEffect(() => permission.modeState.trusts({ trusted: trust.asked()?.trusted, asking: trust.asking() }))
   createEffect(() => {
     const warning = permission.modeState.warning()
     if ((warning !== "ask" && warning !== "failed") || !ready()) return

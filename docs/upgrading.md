@@ -3451,6 +3451,20 @@ the session cannot be read and its view leaves for the home screen, the launch i
 on. Each door, flag, session state, pair of folder answers and failed read is a cell of
 `packages/tui/test/component/dialog-bypass-matrix.test.tsx`, which runs the terminal UI and Mini through the same cells.
 
+The start is decided only once the folder in view is trusted. While a folder is not trusted, the server withholds what
+its own config says, its `permission_mode` and any turning off of bypass among it, so `orb` asks the folder's trust
+question first and decides once that folder is trusted and the grant has answered: a folder whose own config sets
+`permission_mode` to bypass shows the warning after "Trust", before anything is created or sent. A folder left
+untrusted with "Not now" decides nothing, so nothing the launch asks for is sent there and no warning shows. A config
+reload that the server announces before the first session is created or opened decides the start again, when the
+decision read the config (a new session, or flags that ask for bypass). A fork starts in default, so its decision does
+not wait for trust; the question about its folder comes on the home screen it shows there. These are the trust cells
+of `packages/tui/test/component/dialog-bypass-matrix.test.tsx` (a new session, `-s` and `--continue`, each untrusted
+then trusted at the question or refused, with a configured mode of bypass or default and with each flag), and its
+rows "a start is decided only once the grant of its folder has answered" and "a config reload before the first create
+decides the start again". Mini cannot ask, so a folder that is not trusted ends it with the trust line before anything
+is decided.
+
 While the start is being decided, or the warning waits for its answer, the prompt keeps what you type but Enter does not
 send it, and Shift+Tab in a session selects nothing ("Enter is held while the mode read of the session -s opens is out",
 "Shift+Tab in a session sends nothing while the warning is unsettled"). After "Yes" the held text is sent once the

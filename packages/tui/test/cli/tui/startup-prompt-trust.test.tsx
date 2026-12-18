@@ -164,6 +164,10 @@ test("a --prompt into a session whose folder is trusted is sent at once (control
 // for the start folder, ahead of the question); show it from the home screen a fork passes through (the fork row).
 // Fix round 1 (coordinator, 17 Dec): the fork waits for the warning, so its row asks about the folder of the session it
 // forks, on home, then warns, and nothing is forked meanwhile. Mutation: fork before the warning (the fork row sees one).
+// Fix round 4 (coordinator, 18 Dec): the start is decided only once the session's folder is trusted, so after Not now
+// the `-s` row shows no warning and sends nothing until the folder is trusted (here with `orb trust`), and then warns. A
+// fork starts in default and is decided at once, so its row warns after Not now. Mutation: decide while the folder is
+// not trusted (the `-s` row warns after Not now).
 for (const fork of [false, true])
   test(
     `a bypass launch into a session whose folder is not trusted asks about that folder before it warns${fork ? ": --fork" : ""}`,
@@ -188,6 +192,22 @@ for (const fork of [false, true])
       await Bun.sleep(300)
       expect(frames.some((frame) => frame.includes("Yes, I accept"))).toBe(false)
       run.setup.mockInput.pressEscape()
+      if (!fork) {
+        await seen((frame) => !frame.includes(title), "the question to close")
+        await run.setup.flush()
+        await Bun.sleep(1000)
+        await seen(() => true, "a frame after Not now")
+        expect(frames.some((frame) => frame.includes("Yes, I accept"))).toBe(false)
+        expect({ prompts: run.prompts, selections: run.server.sets() }).toEqual({ prompts: [], selections: [] })
+        // `orb trust` in another terminal: the server publishes the change and the terminal UI reads the folder again.
+        run.trust.granted = true
+        run.setup.events.emit({
+          id: "evt_trust_elsewhere",
+          created: 1,
+          type: "trust.updated",
+          data: { directory: elsewhere, trusted: true },
+        } as never)
+      }
       const warned = await seen((frame) => frame.includes("Yes, I accept"), "the bypass warning after the question")
       expect(warned).not.toContain(title)
       await run.setup.flush()

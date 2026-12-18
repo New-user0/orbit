@@ -238,6 +238,12 @@ export const { use: useTrust, provider: TrustProvider, context: TrustContext } =
        */
       asked,
       held: createMemo(() => asksTrust(asked())),
+      /**
+       * Whether the question about the folder in view is due, open or waiting for its grant's answer. A grant answers
+       * once the server has reloaded that folder's config, so what is read about the folder after it is what the
+       * folder's own config says.
+       */
+      asking: createMemo(() => pending() !== undefined || granting()),
       /** Whether the prompts take typing: the folder in view was read, and is trusted unless it is another folder. */
       typing,
       pending,
