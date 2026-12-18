@@ -31,7 +31,12 @@ const hostile = "a\u001b]0;pwn\u0007b‮c​d"
 
 const location = { directory, project: { id: "project", directory, canonical: directory } }
 
-type Sent = { text: string; files?: Array<{ uri: string; mention?: { start: number; end: number; text: string } }> }
+type Mention = { start: number; end: number; text: string }
+type Sent = {
+  text: string
+  files?: Array<{ uri: string; mention?: Mention }>
+  skills?: Array<{ id: string; mention?: Mention }>
+}
 
 // A session that takes prompts, so a send reaches the server and its body can be read. `refuse` answers that many sends
 // with a server error first.
@@ -75,7 +80,14 @@ function sessionServer(
         return json({ message: "The server is busy" }, { status: 500 })
       }
       return json({
-        data: { id: body.id, sessionID, type: "user", time: { created: 10 }, payload: { text: body.text }, delivery: "steer" },
+        data: {
+          id: body.id,
+          sessionID,
+          type: "user",
+          time: { created: 10 },
+          payload: { text: body.text },
+          delivery: "steer",
+        },
       })
     }
     return undefined
@@ -216,7 +228,9 @@ const ownRows: {
   },
   {
     path: "Stash pop",
-    stash: [JSON.stringify({ prompt: JSON.parse(line({ text: ownWithMention, files: [ownMention] })), timestamp: 1 }) + "\n"],
+    stash: [
+      JSON.stringify({ prompt: JSON.parse(line({ text: ownWithMention, files: [ownMention] })), timestamp: 1 }) + "\n",
+    ],
     put: async (app) => {
       await palette(app, "Stash pop")
       await app.setup.waitForFrame((frame) => promptRow(frame).includes("zero @src/main.ts now"))
@@ -292,7 +306,9 @@ const ownRows: {
     },
     put: async (app) => {
       // The message is drawn in the transcript first, written out; the prompt below it is empty.
-      await app.setup.waitForFrame((frame) => frame.includes("world\\u{200b}zero") && !promptRow(frame).includes("zero"))
+      await app.setup.waitForFrame(
+        (frame) => frame.includes("world\\u{200b}zero") && !promptRow(frame).includes("zero"),
+      )
       await palette(app, "Undo previous message")
       await app.setup.waitForFrame((frame) => !frame.includes("Commands") && promptRow(frame).includes("zero"))
     },
@@ -356,6 +372,8 @@ const foreignRows: {
   sends?: true
   /** The file the prompt names, which keeps its real name. */
   uri?: (name: string) => string
+  /** The text the sent skill's mention covers, from the name as drawn: the range counts the prompt as it was drawn. */
+  skillMention?: (shown: string) => string
 }[] = [
   {
     site: "an @-mention of a file (autocomplete.tsx insertPart)",
@@ -422,6 +440,7 @@ const foreignRows: {
     },
     holds: (shown) => `@${shown} `,
     sends: true,
+    skillMention: (shown) => `@${shown}`,
   },
   {
     site: "another client's text (prompt/index.tsx tui.prompt.append)",
@@ -457,6 +476,7 @@ test.each(foreignRows)("$site is put in the prompt written out, and Enter sends 
     const sent = await send(app)
     expect(sent.text.trimEnd()).toBe(holds.trimEnd())
     if (row.uri) expect(decodeURIComponent(sent.files?.[0]?.uri ?? "")).toEndWith(row.uri(name))
+    if (row.skillMention) expect(sent.skills?.[0]?.mention?.text).toBe(row.skillMention(shown))
   }
 })
 
