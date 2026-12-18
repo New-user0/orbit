@@ -174,6 +174,24 @@ describe("DiffViewerFileTree", () => {
     },
   )
 
+  // sweep-m6-a-tui-pickers (class 9): a repository names its folders, so the tree draws a folder row, and the list
+  // layout the folder under a file, written out. Mutations: drop `plainPath` on the folder row, then on the folder under a
+  // file in `diff-viewer-file-tree.tsx`.
+  test.each(["tree", "list"] as const)("a hostile folder name is drawn written out in the %s layout", async (layout) => {
+    const frame = await renderFrame(() => (
+      <DiffViewerFileTree
+        width={32}
+        layout={layout}
+        files={[{ file: "d\u001b[2Jr/a.ts" }, { file: "plain/b.ts" }]}
+        loading={false}
+        error={undefined}
+      />
+    ))
+    expect(frame.replace(/\n/g, "")).not.toMatch(/\p{C}/u)
+    expect(visibleLines(frame).join("\n")).toContain("d\\x1b[2Jr")
+    expect(visibleLines(frame).join("\n")).toContain("plain")
+  })
+
   test("keeps rows quiet: straight rails, single status letters, no hooks or dots", async () => {
     const frame = await renderFrame(() => (
       <DiffViewerFileTree

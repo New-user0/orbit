@@ -1,5 +1,6 @@
 /** @jsxImportSource @opentui/solid */
 import { MouseButton, TextAttributes, type MouseEvent, type ScrollBoxRenderable } from "@opentui/core"
+import { plainPath } from "@orbit/util/plain"
 import { truncateFilePath } from "../../ui/file-path"
 import { stringWidth } from "../../util/string-width"
 import { useTheme } from "../../context/theme"
@@ -159,13 +160,13 @@ export function DiffViewerFileTree(props: DiffViewerFileTreeProps) {
                     }
                     const name = () => {
                       const width = contentWidth() - stringWidth(indent()) - stringWidth(marker())
-                      if (row.kind === "directory") return truncateDirectoryChain(row.name, width)
-                      return truncateFilePath(row.name, width)
+                      if (row.kind === "directory") return truncateDirectoryChain(plainPath(row.name), width)
+                      return truncateFilePath(plainPath(row.name), width)
                     }
                     const parent = () => {
                       const file = row.fileIndex === undefined ? "" : (props.files[row.fileIndex]?.file ?? "")
                       const directory = file.slice(0, Math.max(0, file.lastIndexOf("/")))
-                      return directory ? truncateDirectoryChain(directory, contentWidth() - stringWidth(marker())) : ""
+                      return directory ? truncateDirectoryChain(plainPath(directory), contentWidth() - stringWidth(marker())) : ""
                     }
                     return (
                       <box

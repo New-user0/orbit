@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { DialogAgent } from "../../src/component/dialog-agent"
 import { DialogSkill } from "../../src/component/dialog-skill"
 import { agent, renderLocal } from "../fixture/local"
-import { createAppFixture } from "../fixture/app"
+import { createAppFixture, promptReady } from "../fixture/app"
 import { directory, json } from "../fixture/tui-client"
 
 // Repository-supplied names and descriptions reach the pickers through `plain`: no control byte survives to the frame.
@@ -159,4 +159,37 @@ test("timeline and fork lists write out a hostile stored prompt", async () => {
     const frame = await setup.waitForFrame((frame) => frame.includes(title) && frame.includes("plainprompt"))
     expectWrittenOut(frame, [...framedWritten, "Run it plainprompt"])
   }
+})
+
+// sweep-m6-a-tui-pickers (class 9, FU-M4-227): `/output-style` lists a style that the config names and that is not built
+// in by that name, and a config document a repository supplies can name one. The picker draws it written out, beside the
+// built-in styles (the control), and choosing it saves the name as configured. Mutation: `title: current()` again.
+test("/output-style draws a configured hostile style name written out", async () => {
+  const style = "s\u001b]0;x\u0007\u202e"
+  const saved: unknown[] = []
+  await using setup = await createAppFixture({
+    width: 110,
+    height: 40,
+    config: { animations: false },
+    fetch: async (url, request) => {
+      if (url.pathname === "/api/config") return json([{ type: "document", info: { output_style: style } }])
+      if (url.pathname === "/api/experimental/config" && request.method === "PATCH") {
+        saved.push(await request.json())
+        return new Response(null, { status: 204 })
+      }
+    },
+  })
+  await setup.ready
+  await setup.waitForFrame((frame) => promptReady(frame))
+  await setup.mockInput.typeText("/output-style")
+  await setup.waitForFrame((frame) => frame.includes("/output-style"))
+  setup.mockInput.pressEnter()
+  const frame = await setup.waitForFrame((frame) => frame.includes("From your output"))
+  expectWrittenOut(frame, ["s\\x1b]0;x\\x07\\u{202e}"])
+  for (const title of ["Default", "Explanatory", "Learning"]) expect(frame).toContain(title)
+  // The style the config names is the current one, so the list opens on it.
+  await Bun.sleep(50)
+  setup.mockInput.pressEnter()
+  await setup.waitFor(() => saved.length === 1)
+  expect(saved).toEqual([{ output_style: style }])
 })

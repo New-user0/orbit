@@ -1,3 +1,4 @@
+import { plain } from "@orbit/flow/plain"
 import { createMemo } from "solid-js"
 import { useClient } from "../context/client"
 import { useData } from "../context/data"
@@ -35,7 +36,7 @@ export function DialogOutputStyle() {
   const options = createMemo(() =>
     BUILT_IN.some((style) => style.value === current())
       ? BUILT_IN
-      : [...BUILT_IN, { value: current(), title: current(), description: "From your output-styles directory" }],
+      : [...BUILT_IN, { value: current(), title: plain(current()), description: "From your output-styles directory" }],
   )
 
   return (

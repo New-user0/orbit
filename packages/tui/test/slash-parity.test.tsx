@@ -154,9 +154,10 @@ test("the aliases this task adds open the same commands as the longer names", as
   // The menu offers the command under the name typed, with the title of `/reload`; a name nothing registers draws
   // "No matching commands" instead.
   const menu = await setup.waitForFrame(
-    (frame) => frame.includes("/reload-plugins Reload configuration") || frame.includes("No matching commands"),
+    (frame) => /\/reload-plugins\s+Reload configuration/.test(frame) || frame.includes("No matching commands"),
   )
-  expect(menu).toContain("/reload-plugins Reload configuration")
+  // The picker pads names into one column, so the gap before the title depends on the widest name listed.
+  expect(menu).toMatch(/\/reload-plugins\s+Reload configuration/)
   setup.mockInput.pressEnter()
   await setup.waitForFrame((frame) => frame.includes("Configuration reloaded"))
   expect(reloads).toEqual(["POST"])
@@ -167,6 +168,20 @@ test("every command the reference has a name for is on the list", () => {
   for (const name of ["tasks", "color", "sandbox", "insights", "reload-plugins"]) expect(names.has(name)).toBe(true)
   // A pending entry names the task that owns it by its id; the id is not looked up in the plan.
   for (const entry of slashParity) if (entry.state === "pending") expect(entry.task).toMatch(/^[a-z-]+-\d+[a-z]?$/)
+})
+
+// sweep-m6-a-tui-pickers (reference update of 2 Dec): the reference offers `/commit`, `/commit-push-pr`,
+// `/init-verifiers` and `/version` to everyone. The first three wait for agents-extensibility-19; `/version` is built, so
+// the source declares it and the list agrees with what is declared. Mutation: remove any one of the four entries, or
+// the command's registration in `app.tsx`.
+test("the reference's commit, commit-push-pr, init-verifiers and version commands are on the list", async () => {
+  const entry = (name: string) => slashParity.find((item) => item.name === name)
+  for (const name of ["commit", "commit-push-pr", "init-verifiers"])
+    expect(entry(name)).toEqual({ name, state: "pending", task: "agents-extensibility-19" })
+  expect(entry("version")).toEqual({ name: "version", state: "present", slash: ["version"] })
+  const source = registered(await declared())
+  expect(source.names.has("version")).toBe(true)
+  expect(problems(source)).toEqual([])
 })
 
 // Each kind of disagreement is found: the checks are the same function the test above runs on the real commands.

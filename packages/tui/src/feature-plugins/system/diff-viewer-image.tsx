@@ -3,6 +3,7 @@ import { useTerminalDimensions } from "@opentui/solid"
 import type { MouseEvent } from "@opentui/core"
 import { createResource, createSignal, Match, onCleanup, Show, Switch } from "solid-js"
 import { DialogImagePreview } from "../../component/dialog-image-preview"
+import { plainPath } from "@orbit/util/plain"
 import { useTheme } from "../../context/theme"
 import { useDialog } from "../../ui/dialog"
 
@@ -51,7 +52,7 @@ export function DiffViewerImage(props: {
                     images={[
                       {
                         uri: `data:application/octet-stream;base64,${Buffer.from(bytes).toString("base64")}`,
-                        mention: { text: props.file },
+                        mention: { text: plainPath(props.file) },
                       },
                     ]}
                     initial={0}

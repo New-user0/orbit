@@ -1004,6 +1004,16 @@ function App() {
         },
       },
       {
+        name: "app.version",
+        title: "Version",
+        description: "Show the version this terminal UI is running",
+        category: "System",
+        slash: { name: "version" },
+        run: () => {
+          toast.show({ variant: "info", message: `Orbit ${plain(app.version)}` })
+        },
+      },
+      {
         name: "session.context",
         title: "Context window",
         category: "Session",

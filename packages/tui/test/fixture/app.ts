@@ -31,6 +31,8 @@ export async function createAppFixture(
     clipboard?: TuiInput["clipboard"]
     /** Draw with the renderer's guard (`guardRendererText`), as the product does. */
     guard?: true
+    /** The version the command line hands the app, which `orb --version` prints; the default is "test". */
+    version?: string
   } = {},
 ) {
   const { run } = await import("../../src/app")
@@ -54,7 +56,7 @@ export async function createAppFixture(
   const exitCode = process.exitCode
   const task = Effect.runPromise(
     run({
-      app: { name: "test", version: "test", channel: "test" },
+      app: { name: "test", version: input.version ?? "test", channel: "test" },
       server: { endpoint: { url: server.url.toString() } },
       config: {
         path: input.configPath,

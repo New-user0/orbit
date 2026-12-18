@@ -2444,3 +2444,98 @@ test.each([100, 160])("the sidebar source picker switches VCS sources at %i colu
     viewer.app.renderer.destroy()
   }
 })
+
+// sweep-m6-a-tui-pickers (class 9, FU-M2-080): a repository chooses its file names, its branch names and the lines of
+// its diffs, so the viewer draws each written out: the patch body, the file's header, its row in the tree and a branch
+// in the base picker. The space in the file's name stays. The plain file and branch are the control. Mutations, one per
+// site: drop `bodyText` on the patch, drop `plainPath` on the header or on the tree row, drop `plain` on the branch title.
+test("a hostile file name, branch name and patch line are drawn written out", async () => {
+  const name = "a\u001b]0;x\u0007b c.txt"
+  const written = "a\\x1b]0;x\\x07b c.txt"
+  const line = "const evil = 'p\u001b]0;pwn\u0007q\u202er\u009bs'"
+  const lineWritten = "p\\x1b]0;pwn\\x07q\\u{202e}r\\x9bs"
+  const files = [
+    {
+      file: name,
+      additions: 1,
+      deletions: 0,
+      status: "added",
+      patch: `--- /dev/null\n+++ b/${name}\n@@ -0,0 +1 @@\n+${line}\n`,
+    },
+    {
+      file: "plain.txt",
+      additions: 1,
+      deletions: 0,
+      status: "added",
+      patch: "--- /dev/null\n+++ b/plain.txt\n@@ -0,0 +1 @@\n+const plainLine = true\n",
+    },
+  ]
+  const viewer = await renderDiffViewer(files, {
+    width: 160,
+    height: 40,
+    kittyKeyboard: true,
+    branchesResponse: async () =>
+      json({ location: session.location, data: ["release", "feat\u001b]0;pwn\u0007x\u202ey\u009bz"] }),
+  })
+  try {
+    const frame = await viewer.app.waitForFrame((frame) => frame.includes("plain.txt") && frame.includes("const evil"))
+    expect(frame.split("\n").join("")).not.toMatch(/\p{C}/u)
+    // The header above the patch and the row in the tree.
+    expect(frame.split("\n").filter((row) => row.includes(written)).length).toBeGreaterThanOrEqual(2)
+    expect(frame).toContain(lineWritten)
+    expect(frame).toContain("plain.txt")
+
+    await chooseSource(viewer, 4)
+    const picker = await viewer.app.waitForFrame((frame) => frame.includes("Base branch") && frame.includes("release"))
+    // The diff behind the picker is the rows above; here only the branch's own text is looked for.
+    expect(picker).not.toContain("feat\u001b")
+    expect(picker).not.toContain("x\u202ey")
+    expect(picker).toContain("feat\\x1b]0;pwn\\x07x\\u{202e}y\\x9bz")
+  } finally {
+    viewer.app.renderer.destroy()
+  }
+})
+
+// sweep-m6-a-tui-pickers (class 9): the base branch in the header and in the Diff source dialog's Base row, and an image's
+// file name in the preview dialog's title, are drawn written out; the plain base and the plain file name are the control.
+// Mutations, one per site: drop `plain` on the header's `vs` detail, drop `plain` on the Base row's description, drop
+// `plainPath` on the image preview's mention text.
+test("a hostile base branch is drawn written out in the header and the Base row", async () => {
+  const hostile = { name: "ma‮in\u009bX\u001b]0;p\u0007", ref: "refs/heads/main", source: "default" }
+  const written = "ma\\u{202e}in\\x9bX\\x1b]0;p\\x07"
+  const hostileViewer = await renderDiffViewer(hunkDiff, { height: 30, base: hostile })
+  try {
+    const header = await hostileViewer.app.waitForFrame((frame) => frame.includes("vs ma"))
+    expect(header.split("\n").join("")).not.toMatch(/\p{C}/u)
+    expect(header).toContain(`vs ${written}`)
+    hostileViewer.app.mockInput.pressKey("d")
+    const dialog = await hostileViewer.app.waitForFrame((frame) => /Diff source\s+esc/.test(frame))
+    expect(dialog.split("\n").join("")).not.toMatch(/\p{C}/u)
+    expect(dialog).toMatch(/Base\s+ma\\u\{202e\}in/)
+  } finally {
+    hostileViewer.app.renderer.destroy()
+  }
+  const control = await renderDiffViewer(hunkDiff, { height: 30 })
+  try {
+    expect(await control.app.waitForFrame((frame) => frame.includes("vs v2"))).toContain("vs v2")
+  } finally {
+    control.app.renderer.destroy()
+  }
+})
+
+test("a hostile image file name is drawn written out in the preview's title", async () => {
+  const viewer = await renderDiffViewer(
+    [{ file: "i\u001b]0;z\u0007m‮.png", status: "modified", additions: 0, deletions: 0 }],
+    { height: 40 },
+  )
+  try {
+    await viewer.app.waitForFrame((frame) => frame.includes("96 x 48"))
+    const row = viewer.app.captureCharFrame().split("\n").findIndex((line) => line.includes("Working tree preview"))
+    await viewer.app.mockMouse.click(10, row + 2)
+    const frame = await viewer.app.waitForFrame((frame) => frame.includes("Image 1 of 1"))
+    expect(frame.split("\n").join("")).not.toMatch(/\p{C}/u)
+    expect(frame).toContain("i\\x1b]0;z\\x07m\\u{202e}.png")
+  } finally {
+    viewer.app.renderer.destroy()
+  }
+})

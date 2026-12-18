@@ -41,7 +41,7 @@ import { AssistantFooter } from "./assistant-footer"
 import { Locale } from "../../util/locale"
 import { createCompactionProgress } from "./compaction-progress"
 import { bodyText, outputText } from "../../util/renderer"
-import { plain } from "@orbit/util/plain"
+import { body, json, plain } from "@orbit/util/plain"
 import { FilePath } from "../../ui/file-path"
 import { PlanDock } from "./plan-dock"
 import { WorkflowCard } from "./workflow-card"
@@ -1365,7 +1365,7 @@ export function Session(props: {
           const content =
             options.format === "markdown"
               ? formatSessionTranscript(transcript.info, transcript.messages, options.thinking, options.tools)
-              : JSON.stringify(transcript, null, 2) + EOL
+              : json(transcript) + EOL
 
           if (options.action === "copy") {
             await clipboard.write(content)
@@ -3745,17 +3745,25 @@ function formatSessionTranscript(
   thinking: boolean,
   tools = true,
 ) {
-  const body = messages.flatMap((message) => {
+  const sections = messages.flatMap((message) => {
     // A slash command's prompt is the command the person ran, as the transcript draws it; the expansion is the model's.
-    if (message.type === "user") return [`## User\n\n${shownPrompt(message)}`]
+    if (message.type === "user") return [`## User\n\n${body(shownPrompt(message))}`]
     if (message.type === "shell")
-      return [`## Shell\n\n\`\`\`\n$ ${message.command}\n${message.output?.output ?? ""}\n\`\`\``]
+      return [`## Shell\n\n\`\`\`\n$ ${body(message.command)}\n${body(message.output?.output ?? "")}\n\`\`\``]
     if (message.type !== "assistant") return []
     const content = message.content.flatMap((item) => {
-      if (item.type === "text") return [item.text]
-      if (item.type === "reasoning") return thinking ? [`_Thinking:_\n\n${item.text}`] : []
+      if (item.type === "text") return [body(item.text)]
+      if (item.type === "reasoning") return thinking ? [`_Thinking:_\n\n${body(item.text)}`] : []
       if (!tools) return []
-      const input = typeof item.state.input === "string" ? item.state.input : JSON.stringify(item.state.input, null, 2)
+      // JSON writes a control character as `\u001b`; turn those back first so `body` writes every one of them out the
+      // same way, and leave an escaped backslash (`\\u001b`) as the text it is.
+      const input = body(
+        typeof item.state.input === "string"
+          ? item.state.input
+          : JSON.stringify(item.state.input, null, 2).replace(/\\(u00[01][0-9a-f]|.)/g, (match, escape: string) =>
+              escape.length === 5 ? String.fromCharCode(parseInt(escape.slice(1), 16)) : match,
+            ),
+      )
       const output =
         item.state.status === "error"
           ? item.state.error.message
@@ -3764,12 +3772,12 @@ function formatSessionTranscript(
             : toolDisplayContent(item.state)
                 .flatMap((entry) => (entry.type === "text" ? [entry.text] : [entry.name ?? entry.uri]))
                 .join("\n")
-      return [`**Tool: ${item.name}**\n\n**Input:**\n\`\`\`json\n${input}\n\`\`\`\n\n${output}`]
+      return [`**Tool: ${plain(item.name)}**\n\n**Input:**\n\`\`\`json\n${input}\n\`\`\`\n\n${body(output)}`]
     })
     if (content.length === 0) return []
     return [`## Assistant\n\n${content.join("\n\n")}`]
   })
-  return `# ${withTimestampedFallback(session)}\n\n**Session ID:** ${session.id}\n**Created:** ${new Date(session.time.created).toLocaleString()}\n**Updated:** ${new Date(session.time.updated).toLocaleString()}\n\n---\n\n${body.join("\n\n---\n\n")}\n`
+  return `# ${plain(withTimestampedFallback(session))}\n\n**Session ID:** ${plain(session.id)}\n**Created:** ${new Date(session.time.created).toLocaleString()}\n**Updated:** ${new Date(session.time.updated).toLocaleString()}\n\n---\n\n${sections.join("\n\n---\n\n")}\n`
 }
 
 export function parseApplyPatchFiles(value: unknown) {

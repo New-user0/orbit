@@ -22,7 +22,7 @@ import { Keymap, type KeymapCommand } from "../../context/keymap"
 import { displayCharAt, mentionTriggerIndex, slashTriggerIndex } from "../../prompt/display"
 import type { FileSystemEntry } from "@orbit/client"
 import { Skill } from "@orbit/schema/skill"
-import { plain } from "@orbit/flow/plain"
+import { plain, progress } from "@orbit/flow/plain"
 import { stringWidth } from "../../util/string-width"
 import { parseFileLineRange, stripFileLineRange } from "../../prompt/parse"
 import { moveSelection, reconcileSelectionWindow, revealSelectionOffset } from "../../ui/select-controller"
@@ -512,11 +512,14 @@ export function Autocomplete(props: {
 
     results.sort((a, b) => a.display.localeCompare(b.display))
 
-    const max = firstBy(results, [(x) => x.display.length, "desc"])?.display.length
-    if (!max) return results
-    return results.map((item) => ({
+    // Escape first, then pad by drawn width, so descriptions line up whatever the names hold.
+    const shown = results.map((item) => ({ ...item, display: plain(item.display) }))
+    const max = firstBy(shown, [(x) => stringWidth(x.display), "desc"])?.display
+    if (!max) return shown
+    const width = stringWidth(max)
+    return shown.map((item) => ({
       ...item,
-      display: item.display.padEnd(max + 2),
+      display: item.display + " ".repeat(width + 2 - stringWidth(item.display)),
     }))
   })
 
@@ -945,7 +948,7 @@ export function Autocomplete(props: {
                   wrapMode="none"
                 >
                   {Locale.truncateMiddle(
-                    plain(confirmingAction() ? (destructive()?.confirm ?? "") : option().display),
+                    progress(confirmingAction() ? (destructive()?.confirm ?? "") : option().display),
                     contentWidth(),
                   )}
                 </text>

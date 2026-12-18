@@ -1,5 +1,6 @@
 import { readdir, readFile } from "node:fs/promises"
 import path from "node:path"
+import { plain } from "@orbit/util/plain"
 import { LinkShare } from "@orbit/util/link-share"
 import { isMissingPath } from "../util/config-directories"
 
@@ -36,10 +37,10 @@ export async function discoverThemes(directories: string[]) {
 
 function skipShare(file: string) {
   if (LinkShare.ofSync(file) === undefined) return false
-  console.warn(`Skipping ${file}: it leads to a network share`)
+  console.warn(`Skipping ${plain(file)}: it leads to a network share`)
   return true
 }
 
 function warn(file: string, error: unknown) {
-  console.warn(`Skipping ${file}: ${error instanceof Error ? error.message : String(error)}`)
+  console.warn(`Skipping ${plain(file)}: ${plain(error instanceof Error ? error.message : String(error))}`)
 }

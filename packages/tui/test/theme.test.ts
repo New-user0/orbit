@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { mkdir, realpath, writeFile } from "node:fs/promises"
+import { mkdir, realpath, symlink, writeFile } from "node:fs/promises"
 import path from "node:path"
 import type { TerminalColors } from "@opentui/core"
 import { allThemes, hasTheme, getOrbitTheme, parseTheme, resolveTheme } from "../src/theme"
@@ -176,4 +176,105 @@ test("theme directories start at the folder the server decided for whenever it h
   expect((await found(path.join(tmp.path, "elsewhere"))).sort()).toEqual(["app", "inner"])
   // A server root below it, such as the start folder itself, is where the walk starts.
   expect(await found(app)).toEqual(["app"])
+})
+
+// sweep-m6-a-tui-pickers (class 9, FU-M3-374): theme discovery runs when the terminal UI starts, on the `themes` folder
+// a repository supplies, and a theme that does not parse is reported with one console line. A clone names that file and
+// writes its text, which the parser's message quotes, so both are written out. The warning is read where it lands, on
+// the stderr of a process that ran discovery, since the test does not replace `console.warn` (D4). The broken theme with
+// a plain name is the control. Mutations: drop `plain` on the file's name, then on the message.
+test("a theme file that does not parse is reported with its name written out", async () => {
+  await using tmp = await tmpdir()
+  await mkdir(path.join(tmp.path, "themes"))
+  // NTFS refuses C0 controls in a name but takes a right-to-left override; the other systems take both.
+  const name = process.platform === "win32" ? "bad\u202ename" : "bad\u001b]0;pwn\u0007\u202ename"
+  await writeFile(path.join(tmp.path, "themes", `${name}.json`), '{"a": \u001b]0;pwn\u0007}')
+  await writeFile(path.join(tmp.path, "themes", "plain.json"), "{,}")
+  const child = Bun.spawn(
+    [
+      process.execPath,
+      "-e",
+      "const { discoverThemes } = await import(process.env.DISCOVERY); await discoverThemes([process.env.THEMES])",
+    ],
+    {
+      env: {
+        ...process.env,
+        DISCOVERY: Bun.pathToFileURL(path.join(import.meta.dir, "../src/theme/discovery.ts")).href,
+        THEMES: tmp.path,
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+    },
+  )
+  const [stderr, code] = await Promise.all([new Response(child.stderr).text(), child.exited])
+  expect(code).toBe(0)
+  const lines = stderr.split(/\r?\n/).filter((line) => line.startsWith("Skipping "))
+  expect(lines).toHaveLength(2)
+  expect(stderr.replace(/\r?\n/g, "")).not.toMatch(/\p{C}/u)
+  const hostile = lines.find((line) => line.includes("bad"))!
+  expect(hostile).toContain("\\u{202e}name.json: ")
+  if (process.platform !== "win32") expect(hostile).toContain("bad\\x1b]0;pwn\\x07\\u{202e}name.json")
+  // The parser's message quotes the character it stopped at.
+  expect(hostile).toContain("\\x1b")
+  // The control: the plain file is named as it is.
+  const plainFile = path.join(tmp.path, "themes", "plain.json")
+  expect(lines.find((line) => line.includes("plain.json"))).toContain(`Skipping ${plainFile}: `)
+})
+
+// sweep-m6-a-tui-pickers (class 9, FU-M3-374): a `themes` folder that links to a network share is skipped with one line
+// that names it, and the clone chose the name of the folder above it. Windows only: no other system has a share to link
+// to, and `LinkShare.ofSync` answers nothing there. The link only needs to be read, so its target names a host that
+// does not exist. Mutation: drop `plain` on the file in `skipShare`.
+test.skipIf(process.platform !== "win32")("a themes folder that leads to a share is reported with its name written out", async () => {
+  await using tmp = await tmpdir()
+  const folder = path.join(tmp.path, "a‮b")
+  await mkdir(folder)
+  await symlink("\\\\nohost.invalid\\share\\themes", path.join(folder, "themes"), "dir")
+  const child = Bun.spawn(
+    [
+      process.execPath,
+      "-e",
+      "const { discoverThemes } = await import(process.env.DISCOVERY); await discoverThemes([process.env.THEMES])",
+    ],
+    {
+      env: {
+        ...process.env,
+        DISCOVERY: Bun.pathToFileURL(path.join(import.meta.dir, "../src/theme/discovery.ts")).href,
+        THEMES: folder,
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+    },
+  )
+  const [stderr, code] = await Promise.all([new Response(child.stderr).text(), child.exited])
+  expect(code).toBe(0)
+  const lines = stderr.split(/\r?\n/).filter((line) => line.startsWith("Skipping "))
+  expect(lines).toHaveLength(1)
+  expect(lines[0]).toBe(`Skipping ${tmp.path}${path.sep}a\\u{202e}b${path.sep}themes: it leads to a network share`)
+})
+
+// Class 9 and class 4 (sweep-m6-a-tui-pickers): a folder named by a share spelling, `\\?\UNC\host\share`, is skipped before
+// anything is read, and the line names it written out. No mapped drive is involved: the spelling is read, not opened. Windows
+// only, since no other system has one. Mutation: drop `plain` on the file in `skipShare`.
+test.skipIf(process.platform !== "win32")("a themes folder named by a share spelling is skipped with its name written out", async () => {
+  const child = Bun.spawn(
+    [
+      process.execPath,
+      "-e",
+      "const { discoverThemes } = await import(process.env.DISCOVERY); console.log(JSON.stringify(await discoverThemes([process.env.THEMES])))",
+    ],
+    {
+      env: {
+        ...process.env,
+        DISCOVERY: Bun.pathToFileURL(path.join(import.meta.dir, "../src/theme/discovery.ts")).href,
+        THEMES: "\\\\?\\UNC\\nohost.invalid\\a‮b",
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+    },
+  )
+  const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited])
+  expect(code).toBe(0)
+  expect(stdout.trim()).toBe("{}")
+  expect(stderr.trim()).toBe("Skipping \\\\?\\UNC\\nohost.invalid\\a\\u{202e}b\\themes: it leads to a network share")
 })

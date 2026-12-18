@@ -1,3 +1,4 @@
+import { plain } from "@orbit/flow/plain"
 import { useDialog } from "../ui/dialog"
 import { DialogSelect } from "../ui/dialog-select"
 import { createMemo, createSignal } from "solid-js"
@@ -23,7 +24,7 @@ function getRelativeTime(timestamp: number): string {
 
 function getStashPreview(input: string, maxLength: number = 50): string {
   const firstLine = input.split("\n")[0].trim()
-  return Locale.truncate(firstLine, maxLength)
+  return Locale.truncate(plain(firstLine), maxLength)
 }
 
 export function DialogStash(props: { onSelect: (entry: StashEntry) => void }) {
