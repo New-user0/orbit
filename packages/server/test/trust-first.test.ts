@@ -557,6 +557,106 @@ it.live("an untrusted folder's config, agents, commands and skills are not loade
   }),
 )
 
+// A grant that lands while the granted folder's Location is starting (sweep-m6-a-instructions review round 5). The
+// Location's config decides the folder's trust as it loads, and the store's answer to that read is held (`load`), as a
+// grant can land right after it. `reload` holds the first read of a config reload the same way. The TUI's startup trust
+// question meets this window every time: its own first requests start the folder's Location while it asks.
+const heldBoot = () => {
+  const held = () => ({ armed: false, reached: Deferred.makeUnsafe<void>(), release: Deferred.makeUnsafe<void>() })
+  const holds = { load: held(), reload: held() }
+  const within = (name: string) =>
+    Effect.currentSpan.pipe(
+      Effect.map((span) => {
+        let current: Tracer.AnySpan | undefined = span
+        while (current?._tag === "Span") {
+          if (current.name === name) return true
+          current = Option.getOrUndefined(current.parent)
+        }
+        return false
+      }),
+      Effect.orElseSucceed(() => false),
+    )
+  const node = makeGlobalNode({
+    service: WorkspaceTrust.Service,
+    layer: Layer.effect(
+      WorkspaceTrust.Service,
+      Effect.map(WorkspaceTrust.Service, (inner) =>
+        WorkspaceTrust.Service.of({
+          ...inner,
+          status: (root) =>
+            Effect.gen(function* () {
+              const answer = yield* inner.status(root)
+              // A reload reads inside a load too, so it is asked about first.
+              const hold =
+                holds.reload.armed && (yield* within("Config.reload"))
+                  ? holds.reload
+                  : holds.load.armed && (yield* within("Config.load"))
+                    ? holds.load
+                    : undefined
+              if (hold) {
+                hold.armed = false
+                yield* Deferred.succeed(hold.reached, undefined)
+                yield* Deferred.await(hold.release)
+              }
+              return answer
+            }),
+        }),
+      ),
+    ).pipe(Layer.provide(WorkspaceTrust.layer({ implicit: false }))),
+    deps: [KV.node, Bus.node, FSUtil.node, Global.node],
+  })
+  return { holds, node }
+}
+
+// The grant while the folder's Location reads its config for the first time: one for the folder itself, as the TUI's
+// startup question makes it, and one for the folder above it, which covers it, as another client can make it. Neither
+// waits for that Location. Its config hears the grant because it listens from before it decides, and reads the folder
+// again once its first read is done, before the Location has started (the boot waits for that reload's held read). The
+// folder's config then has the project's key. Mutation: subscribe the config to trust.updated only after its first
+// load, and the Location starts with no reload, and its config never has the key.
+for (const named of ["the folder itself", "the folder above it"] as const)
+  it.live(`a grant while a folder's Location starts reaches that Location's config: ${named}`, () =>
+    Effect.gen(function* () {
+      const folders = yield* layout
+      const boot = heldBoot()
+      const handler = yield* ServerFetch.make(
+        {
+          app: { version: "test-version" },
+          database: { path: ":memory:" },
+          config: { directory: folders.config },
+          managed: { directory: path.join(folders.config, "managed-missing") },
+          fs: { filewatcher: false },
+          models: { fetch: false },
+          trust: { implicit: false },
+        },
+        { overrides: [WorkspaceTrust.node.replace(boot.node)] },
+      )
+      const server: Server = { base: "http://orbit.local", headers: {}, fetch: handler }
+      const wait = (hold: { readonly reached: Deferred.Deferred<void> }) =>
+        Effect.runPromise(Deferred.await(hold.reached))
+      const release = (hold: { readonly release: Deferred.Deferred<void> }) =>
+        Effect.runPromise(Deferred.succeed(hold.release, undefined))
+      yield* Effect.promise(async () => {
+        boot.holds.load.armed = true
+        const opened = request(server, "GET", "/api/location", { directory: folders.repo })
+        await wait(boot.holds.load)
+        const folder = named === "the folder itself" ? folders.repo : path.dirname(folders.repo)
+        expect((await grant(server, folder)).status).toBe(200)
+        boot.holds.reload.armed = true
+        await release(boot.holds.load)
+        const first = await Promise.race([
+          opened.then(() => "started"),
+          wait(boot.holds.reload).then(() => "read again"),
+        ])
+        expect(first).toBe("read again")
+        await release(boot.holds.reload)
+        expect((await opened).status).toBe(200)
+        const config = await request(server, "GET", "/api/config", { directory: folders.repo })
+        expect(JSON.stringify(config.body)).toContain("clone-user")
+      })
+    }),
+  )
+
 // A session that was working when its server stopped is resumed by the next server, and that server checks the
 // session's own folder before it does (class 3): a grant for the process alone is gone with the process. A stored grant
 // outlives it, and that row is the trusted control.
