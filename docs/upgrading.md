@@ -7613,12 +7613,15 @@ it gives.
 Before, asking the server whether a folder is trusted (`GET /api/location/trust`), or trusting it
 (`POST /api/location/trust`), opened that folder on the server even when nothing had it open: the folder was added to
 the projects the Open dialog lists, at the top, and once trusted git started there. The same happened when a session,
-an imported session, a shell command, a terminal, a file write or an MCP server was given a folder that was then
-refused. Now a folder is decided from its files alone: its project's main folder (for a linked worktree, the main
-checkout), or the folder itself. Only the grant is recorded. The folder is listed, its plugins and MCP servers start,
-and git runs there once you open it. A folder that is open reads its config again before the answer, as before, and
-every open folder reads its instruction files again, so the next message carries an import the grant opened. This
-covers the `/memory` question about an import's folder, `orb trust <folder>`, `orb trust --list`, and every client's
+an imported session, a session move, a shell command, a terminal, a file write or an MCP server was given a folder that
+was then refused. Now a folder is decided from its files alone: its project's main folder (for a linked worktree, the
+main checkout), or the folder itself. Only the grant is recorded. The folder is listed, its plugins and MCP servers
+start, and git runs there once you open it. A folder that is open reads its config again before the answer, as before,
+and every open folder reads its instruction files again, so the next message carries an import the grant opened. A folder
+that is still opening, as it is while the TUI asks its startup trust question, is not waited for: it hears a grant or a
+revoke made while it reads its config for the first time, for that folder or for one above it, and reads its config
+again before it has opened. Before, such a grant could be missed, and the folder kept its config of before the grant
+until it was opened again. This covers the `/memory` question about an import's folder, `orb trust <folder>`, `orb trust --list`, and every client's
 trust question. A name that is not a folder on the disk, such as a session's folder that was removed, is still refused;
 the answer is now a 400 that names `location.directory`.
 
