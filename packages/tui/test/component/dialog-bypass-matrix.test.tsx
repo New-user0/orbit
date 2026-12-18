@@ -629,6 +629,33 @@ test("a config reload before the first create decides the start again", async ()
   expect({ prompts: run.prompts, creates: run.creates }).toEqual({ prompts: [], creates: [] })
 }, TUI_STALL_LIMIT)
 
+// Round 4, a superseded decision: the trust state the start is decided on can change and come back to the same answer
+// while a decision is out, as it does for `-s` into a session in another folder (the start folder's trust, then none
+// while the session's folder is read, then that folder's). A decision made before such a change never stands, even when
+// the trust state is the same again: here the first decision's mode read is cut short by the next decision's, and taken
+// as one that may be bypass. Forced: the first mode read and the session folder's trust read are held. Found by CI on
+// Linux (run 50240396375). Mutation: compare decisions by their inputs (the first decision warns).
+test("a decision that a trust change superseded does not stand when the trust state comes back", async () => {
+  await using run = await start({
+    args: { sessionID: "ses_root", prompt: "hi" },
+    sessionFolder: "/other",
+    folders: { "/work": true, "/other": true },
+    holdGet: true,
+    holdTrust: "/other",
+  })
+
+  await run.read!.reached
+  await run.until(() => run.trustHeld.length > 0, "the trust read of the session's folder")
+  run.trustHold.resolve()
+  await run.until(() => run.prompts.length > 0 || run.frames.at(-1)!.includes(accept), "the prompt")
+  await run.setup.flush()
+  await Bun.sleep(500)
+  await run.until(() => true, "a frame after the prompt")
+  run.read!.release()
+  expect(run.frames.some((frame) => frame.includes(accept))).toBe(false)
+  expect(run.prompts).toEqual(["ses_root"])
+}, TUI_STALL_LIMIT)
+
 // The same cells in Mini, which cannot ask: where the terminal UI warns, Mini ends with the warning's line; where a read
 // fails, with the could-not-read line; and where it goes on, Mini starts and settles what the decision left of the
 // launch, after its notice. `--continue` finds its session as `-s` does (`existing`), and the picker is the terminal UI's

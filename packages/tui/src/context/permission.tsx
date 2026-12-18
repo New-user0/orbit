@@ -154,13 +154,16 @@ export function createModeState(input: {
   const [revision, setRevision] = createSignal(0)
   // Whether a decision has read the config, which a reload then makes stale.
   let configRead = false
-  let deciding: string | undefined
+  let deciding: object | undefined
   createEffect(() => {
     const view = door()
     // A fork starts in default (`PermissionMode.starting`), so nothing its folder's config withholds can make it bypass:
     // it is decided at once, on the home it passes through, and that folder's question comes on the home it shows there.
     const known = view?.door === "fork" ? undefined : { trusted: trusted(), asking: asking() }
-    const key = view && `${view.key} ${attempt()} ${revision()} ${known?.trusted} ${known?.asking}`
+    // Every run is a decision of its own, told apart by identity: one that a later run superseded never stands, even
+    // when the trust state it was made on comes back (the start folder's, none while the session's folder is read, then
+    // that folder's), since the later run cut its reads short.
+    const key = view && { view: view.key, attempt: attempt(), revision: revision(), ...known }
     deciding = key
     if (!view) return
     setWarning("deciding")
