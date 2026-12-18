@@ -2495,3 +2495,47 @@ test("a hostile file name, branch name and patch line are drawn written out", as
     viewer.app.renderer.destroy()
   }
 })
+
+// sweep-m6-a-tui-pickers (class 9): the base branch in the header and in the Diff source dialog's Base row, and an image's
+// file name in the preview dialog's title, are drawn written out; the plain base and the plain file name are the control.
+// Mutations, one per site: drop `plain` on the header's `vs` detail, drop `plain` on the Base row's description, drop
+// `plainPath` on the image preview's mention text.
+test("a hostile base branch is drawn written out in the header and the Base row", async () => {
+  const hostile = { name: "ma‮in\u009bX\u001b]0;p\u0007", ref: "refs/heads/main", source: "default" }
+  const written = "ma\\u{202e}in\\x9bX\\x1b]0;p\\x07"
+  const hostileViewer = await renderDiffViewer(hunkDiff, { height: 30, base: hostile })
+  try {
+    const header = await hostileViewer.app.waitForFrame((frame) => frame.includes("vs ma"))
+    expect(header.split("\n").join("")).not.toMatch(/\p{C}/u)
+    expect(header).toContain(`vs ${written}`)
+    hostileViewer.app.mockInput.pressKey("d")
+    const dialog = await hostileViewer.app.waitForFrame((frame) => /Diff source\s+esc/.test(frame))
+    expect(dialog.split("\n").join("")).not.toMatch(/\p{C}/u)
+    expect(dialog).toMatch(/Base\s+ma\\u\{202e\}in/)
+  } finally {
+    hostileViewer.app.renderer.destroy()
+  }
+  const control = await renderDiffViewer(hunkDiff, { height: 30 })
+  try {
+    expect(await control.app.waitForFrame((frame) => frame.includes("vs v2"))).toContain("vs v2")
+  } finally {
+    control.app.renderer.destroy()
+  }
+})
+
+test("a hostile image file name is drawn written out in the preview's title", async () => {
+  const viewer = await renderDiffViewer(
+    [{ file: "i\u001b]0;z\u0007m‮.png", status: "modified", additions: 0, deletions: 0 }],
+    { height: 40 },
+  )
+  try {
+    await viewer.app.waitForFrame((frame) => frame.includes("96 x 48"))
+    const row = viewer.app.captureCharFrame().split("\n").findIndex((line) => line.includes("Working tree preview"))
+    await viewer.app.mockMouse.click(10, row + 2)
+    const frame = await viewer.app.waitForFrame((frame) => frame.includes("Image 1 of 1"))
+    expect(frame.split("\n").join("")).not.toMatch(/\p{C}/u)
+    expect(frame).toContain("i\\x1b]0;z\\x07m\\u{202e}.png")
+  } finally {
+    viewer.app.renderer.destroy()
+  }
+})

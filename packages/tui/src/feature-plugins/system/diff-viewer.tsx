@@ -187,7 +187,7 @@ function DiffViewer(props: { context: Plugin.Context }) {
     if (!result()) return "Resolving diff…"
     const base = result()?.base
     if (!base) return "Base not reported"
-    return `vs ${base.name}`
+    return `vs ${plain(base.name)}`
   }
 
   return (
@@ -758,7 +758,7 @@ export function DiffViewerContent(props: {
                   title: "Base",
                   titleView: "Base".padEnd(11),
                   value: "base" as const,
-                  description: props.sourceBase?.name ?? "Choose…",
+                  description: props.sourceBase ? plain(props.sourceBase.name) : "Choose…",
                   onSelect: props.onChooseBase,
                 },
               ]
