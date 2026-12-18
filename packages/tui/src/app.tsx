@@ -706,7 +706,10 @@ function App() {
           initialPrompt: startupPrompt,
         })
       }
-      if (args.resume !== undefined) dialog.replace(() => <DialogSessionList initialSearch={args.resume} />)
+      if (args.sessionID && args.fork) local.permission.modeState.fork(args.sessionID)
+      // A list closed without a pick leaves the launch on home, where it works now.
+      if (args.resume !== undefined)
+        dialog.replace(() => <DialogSessionList initialSearch={args.resume} />, () => args.opened())
     })
   })
 
@@ -724,28 +727,48 @@ function App() {
       })
       .then((response) => {
         const match = response.data[0]?.id
-        if (!match) return
-        if (!args.fork) {
-          route.navigate({ type: "session", sessionID: match, initialPrompt: startupPrompt })
-          return
-        }
-        void client.api.session
-          .fork({ sessionID: match })
-          .then((result) => route.navigate({ type: "session", sessionID: result.id, initialPrompt: startupPrompt }))
-          .catch(toast.error)
+        // With no session to continue, the launch works on home.
+        if (!match) return args.opened()
+        if (args.fork) return local.permission.modeState.fork(match)
+        route.navigate({
+          type: "session",
+          sessionID: match,
+          initialPrompt: local.permission.modeState.carried() ?? startupPrompt,
+        })
       })
-      .catch(toast.error)
+      .catch((error) => {
+        args.opened()
+        toast.error(error)
+      })
   })
 
-  // Handle --session with --fork once.
+  // The session the launch opens came into view (not the placeholder `--continue` shows until it finds one): a session
+  // that is not found leaves it for home, where it works now.
+  createEffect(() => {
+    if (route.data.type === "session" && !(args.continue && route.data.sessionID === "dummy")) args.opened()
+  })
+
+  // Forks the session `-s` names, or the one `--continue` found, once the start's decision about the folder that session
+  // works in lets it (`forking`, §2a.4): a launch that the warning or the could-not-read question holds shows home in that
+  // folder meanwhile, and "No, exit" leaves no fork behind. The fork takes what a person sent on that home into its input.
+  // A fork that fails leaves the launch on home, where it works now.
   let forked = false
   createEffect(() => {
-    if (forked || !args.sessionID || !args.fork) return
+    const id = local.permission.modeState.forking()
+    if (forked || !id) return
     forked = true
     void client.api.session
-      .fork({ sessionID: args.sessionID })
-      .then((result) => route.navigate({ type: "session", sessionID: result.id, initialPrompt: startupPrompt }))
-      .catch(toast.error)
+      .fork({ sessionID: id })
+      .then((result) => {
+        const prompt = local.permission.modeState.carried() ?? startupPrompt
+        local.permission.modeState.forked()
+        route.navigate({ type: "session", sessionID: result.id, initialPrompt: prompt })
+      })
+      .catch((error) => {
+        local.permission.modeState.unfork()
+        args.opened()
+        toast.error(error)
+      })
   })
 
   const connected = useConnected()

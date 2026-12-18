@@ -184,7 +184,12 @@ test("the failed state of a blocked plugin names the organization", async () => 
       config: { animations: false, plugins: ["@corp/blocked@^1"] },
       fetch: (url) =>
         url.pathname === "/api/config/effective"
-          ? json({ compatibility: true, plugins: { block: ["@corp/blocked"], organization: "Acme" } })
+          ? json({
+              compatibility: true,
+              plugins: { block: ["@corp/blocked"], organization: "Acme" },
+              // A session starts in default here, so no bypass warning stands before the prompt this row types into.
+              permissions: { mode: "default", bypass: true, always: true },
+            })
           : undefined,
     })
     await setup.ready

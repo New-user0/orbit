@@ -100,6 +100,7 @@ import { Keymap, type KeymapCommand } from "../../context/keymap"
 import { usePathFormatter } from "../../context/path-format"
 import { useLocation } from "../../context/location"
 import { useTrust, useTrustPrompt } from "../../context/trust"
+import { useBypassWarning } from "../../component/dialog-bypass"
 import { Slot } from "../../plugin/render"
 import { usePlugin } from "../../plugin/context"
 import {
@@ -200,12 +201,16 @@ export function Session(props: {
 
   createEffect(() => currentLocation.set(location()))
   useTrustPrompt()
+  // `synced`, declared below, is set by the time the warning's effect first runs.
+  useBypassWarning(() => synced())
   const trust = useTrust()
-  // Sends --prompt once everything submit needs is ready, the folder's trust among it; it runs once. An effect first
-  // runs after the component's body, so `prompt`, `synced` and `sent`, declared below, are set by then.
+  // Sends --prompt once everything submit needs is ready; it runs once. It waits for the session's folder to be trusted,
+  // whichever folder that is, so "Not now" leaves it unsent in the input, and for the bypass warning (§2a.4). An effect
+  // first runs after the component's body, so `prompt`, `synced` and `sent`, declared below, are set by then.
   createEffect(() => {
     const current = prompt()
-    if (sent || !current || !synced() || !trust.typing() || !local.model.ready || !local.model.catalogReady) return
+    if (sent || !current || !synced() || !local.model.ready || !local.model.catalogReady) return
+    if (trust.asked()?.trusted !== true || local.permission.modeState.warning() !== "clear") return
     if (local.permission.modeState.promptBlocked() === route.sessionID) return
     if (!local.agent.current() || !local.model.current()) return
     if (!args.prompt || route.initialPrompt?.text !== args.prompt || current.current.text !== args.prompt) return

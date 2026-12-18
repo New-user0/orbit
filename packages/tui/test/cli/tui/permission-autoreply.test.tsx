@@ -25,7 +25,8 @@ for (const requested of [true, false])
         animations: false,
         mouse: false,
         tabs: { mode: "off" },
-        session: { sidebar: "hide", ...(requested ? { permissions: "autoaccept" } : {}) },
+        // The warning before a bypass start was accepted: these rows are about the asks.
+        session: { sidebar: "hide", bypass_accepted: true, ...(requested ? { permissions: "autoaccept" } : {}) },
       } as never,
       args: {
         sessionID: "ses_root",

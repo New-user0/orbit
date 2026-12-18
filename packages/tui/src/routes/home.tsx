@@ -12,6 +12,7 @@ import { useEditorContext } from "../context/editor"
 import { useData } from "../context/data"
 import { useLocation } from "../context/location"
 import { useTrust, useTrustPrompt } from "../context/trust"
+import { useBypassWarning } from "../component/dialog-bypass"
 import { FormPrompt } from "./session/form"
 import { Slot } from "../plugin/render"
 import { useTerminalDimensions } from "@opentui/solid"
@@ -53,6 +54,7 @@ export function Home() {
     untrack(() => location.set(target))
   })
   useTrustPrompt()
+  useBypassWarning(() => !args.opening())
   const trust = useTrust()
 
   onMount(() => {
@@ -75,11 +77,12 @@ export function Home() {
     untrack(() => composer.replacePrompt(prompt))
   })
 
-  // Wait for everything submit needs before auto-submitting --prompt, the folder's trust among it; it runs once.
+  // Wait for everything submit needs before auto-submitting --prompt, the folder's trust and the bypass warning among it;
+  // it runs once.
   createEffect(() => {
     const r = ref()
     if (!startup) return
-    if (!r || !trust.typing()) return
+    if (!r || trust.asked()?.trusted !== true || !local.permission.modeState.sends(undefined)) return
     if (!local.model.ready || !local.model.catalogReady) return
     if (!local.agent.current() || !local.model.current()) return
     if (r.current.text !== startup) return

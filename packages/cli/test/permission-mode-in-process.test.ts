@@ -41,12 +41,29 @@ setDefaultTimeout(stallLimit(21.5))
 const opened: Array<{ readonly sessionID: string; readonly resume: boolean | undefined }> = []
 // Whether each launch gave the frontend something to settle before it hands the terminal over.
 const settles: boolean[] = []
+// Whether each launch told the frontend that it asks for bypass, which the frontend refuses before it settles anything
+// unless the person accepted the bypass warning (`dialog-bypass.test.tsx` pins the frontend's side).
+const bypasses: boolean[] = []
+// What each launch told the frontend before it settles anything: the session `-s` or `--continue` names, found by the
+// frontend as it finds it, the forks and selections the server had seen by then, and whether the flags ask for a mode.
+const found: Array<{
+  readonly existing: { sessionID: string; directory: string; fork: boolean } | undefined
+  readonly changes: number
+  readonly requests: boolean
+}> = []
+const changes: { count?: () => number } = {}
+// Where a row sets it, the request the frontend settles in place of the launch's own, as the frontend's start decision
+// leaves it where only the folder `orb mini` started in turns bypass off (`decideStart`).
+const decided: { launch?: Parameters<typeof realMini.runMiniFrontend>[0]["mode"] } = {}
 const realMini = await import("@orbit/tui/mini")
 mock.module("@orbit/tui/mini", () => ({
   ...realMini,
   runMiniFrontend: async (input: Parameters<typeof realMini.runMiniFrontend>[0]) => {
     settles.push(input.settle !== undefined)
-    await input.settle?.()
+    bypasses.push(input.mode?.allowBypass === true)
+    const existing = await input.existing?.(input.sdk)
+    found.push({ existing, changes: changes.count?.() ?? 0, requests: (input.mode?.candidates.length ?? 0) > 0 })
+    if (input.mode) await input.settle?.(decided.launch ?? input.mode)
     for (const _ of [1, 2]) {
       const target = await input.target(input.sdk, AbortSignal.timeout(CLI_STALL_LIMIT - 10_000))
       opened.push({ sessionID: target.sessionID, resume: target.resume })
@@ -1135,6 +1152,32 @@ test("orb mini applies the launch's mode to the session it opens", async () => {
   expect(t.created()[before]?.body?.permission_mode).toBe("accept-edits")
 })
 
+// Added by the gate on 9559d696: `orb mini` applies the request its frontend settles, which where only the folder it
+// started in turns bypass off is the launch's request without bypass, not the request as the flags gave it. Mutation:
+// apply the flags' request (the selection makes bypass available).
+test("orb mini applies the request its frontend settles, not the one its flags gave", async () => {
+  await using t = await launch()
+  const sessionID = await finished(t)
+  const paths = { home: process.cwd(), state: process.cwd(), log: process.cwd() }
+  const mode = requested({
+    permissionMode: Option.some("accept-edits"),
+    dangerouslySkipPermissions: false,
+    yolo: false,
+    auto: false,
+    allowDangerouslySkipPermissions: true,
+  })
+  expect(mode).toMatchObject({ candidates: ["accept-edits"], allowBypass: true })
+  decided.launch = mode && { ...mode, allowBypass: false }
+  const result = await captured(() =>
+    runMini({ server: { endpoint: { url: t.url } }, session: sessionID, mode, paths }),
+  ).finally(() => {
+    decided.launch = undefined
+  })
+  expect(result.exitCode).toBe(0)
+  expect(t.selections(sessionID).map((selection) => selection.body)).toEqual([{ mode: "accept-edits" }])
+  expect(await modeNow(t, sessionID)).toMatchObject({ mode: "accept-edits", allow_bypass: false })
+})
+
 // Control: a Mini launch without mode flags gives the frontend nothing to settle, so the frontend opens its first session
 // itself, as before this unit, and nothing reads or selects a mode. The same holds for flags that name no mode
 // (`requested` with no candidate and bypass not made available). Mutation: settle every launch (`settle` never
@@ -1161,6 +1204,7 @@ test("control: orb mini without mode flags settles nothing and selects nothing",
       exitCode: result.exitCode,
       stderr: result.stderr,
       settles: settles.slice(count),
+      bypasses: bypasses.slice(count),
       opened: opened.slice(first),
     })
   }
@@ -1169,6 +1213,7 @@ test("control: orb mini without mode flags settles nothing and selects nothing",
       exitCode: 0,
       stderr: "",
       settles: [false],
+      bypasses: [false],
       opened: [
         { sessionID, resume: true },
         { sessionID, resume: true },
@@ -1177,6 +1222,111 @@ test("control: orb mini without mode flags settles nothing and selects nothing",
   )
   expect(t.seen.filter((request) => request.path.endsWith("/permission-mode"))).toEqual([])
   expect(await modeNow(t, sessionID)).toMatchObject({ mode: "default" })
+})
+
+// clients-ux-20-p2 fix round 1 (coordinator, 17 Dec): the frontend asks about the folder and the mode of the session the
+// launch works in before anything is selected, forked or created, so `orb mini` hands it that session, found as the
+// target finds it but without changing anything: `-s` names it, `--fork` marks it as the one forked, `--continue` finds
+// the latest, and a launch that creates a session (no flag, or `-s` naming a session that is not there) gives none. It
+// also says whether the flags ask for a mode, which a session it creates starts in. Mutations: give the fork in place of
+// its parent, or fork before the frontend asks (the fork row's parent or `changes` differs); give `--continue` no session
+// (its row finds none); say the flags ask for a mode whatever they are (the no-flag rows say so). Added by the test gate:
+// the folder handed on is the session's own, which for a session in a subfolder is not the one `orb mini` runs in
+// (class 3). Mutation: hand on the folder `orb mini` runs in (the subfolder row names it).
+test("orb mini gives the frontend the session it names before anything changes it", async () => {
+  await using t = await launch()
+  const sessionID = await finished(t)
+  await Bun.write(path.join(t.server.repo, "sub", ".keep"), "")
+  const elsewhere = await createSession(t.server, { location: { directory: path.join(t.server.repo, "sub") } })
+  const folderOf = async (id: string) => {
+    const location = (await t.server.request("GET", `/api/session/${id}`)).body.data?.location
+    return (location as { directory: string }).directory
+  }
+  const folders = { [sessionID]: await folderOf(sessionID), [elsewhere]: await folderOf(elsewhere) }
+  expect(folders[elsewhere]).not.toBe(process.cwd())
+  changes.count = () =>
+    t.seen.filter((request) => request.method === "POST" && /\/(fork|permission-mode)$/.test(request.path)).length
+  const paths = { home: process.cwd(), state: process.cwd(), log: process.cwd() }
+  const plan = requested({
+    permissionMode: Option.some("accept-edits"),
+    dangerouslySkipPermissions: false,
+    yolo: false,
+    auto: false,
+    allowDangerouslySkipPermissions: false,
+  })
+  const rows = [
+    { name: "-s", input: { session: sessionID }, existing: { sessionID, fork: false }, requests: false, opens: "named" },
+    {
+      name: "-s with a mode",
+      input: { session: sessionID, mode: plan },
+      existing: { sessionID, fork: false },
+      requests: true,
+      opens: "named",
+    },
+    {
+      name: "-s --fork",
+      input: { session: sessionID, fork: true },
+      existing: { sessionID, fork: true },
+      requests: false,
+      opens: "fork",
+    },
+    {
+      name: "-s naming a session in a subfolder",
+      input: { session: elsewhere },
+      existing: { sessionID: elsewhere, fork: false },
+      requests: false,
+      opens: "named",
+    },
+    { name: "a new session", input: {}, existing: undefined, requests: false, opens: "created" },
+    {
+      name: "-s naming no session",
+      input: { session: "ses_0123456789abNotThereAtAll" },
+      existing: undefined,
+      requests: false,
+      opens: "created",
+    },
+  ]
+  const outcomes = []
+  for (const row of rows) {
+    const count = found.length
+    const before = changes.count()
+    const first = opened.length
+    const result = await captured(() => runMini({ server: { endpoint: { url: t.url } }, paths, ...row.input }))
+    const seen = found[count]
+    outcomes.push({
+      name: row.name,
+      exitCode: result.exitCode,
+      existing: seen?.existing && { sessionID: seen.existing.sessionID, fork: seen.existing.fork },
+      directory: seen?.existing?.directory,
+      changed: (seen?.changes ?? 0) - before,
+      requests: seen?.requests,
+      // The session the target then opens: the one found, its fork, or one it created.
+      opens:
+        opened[first]?.sessionID === (row.existing?.sessionID ?? sessionID)
+          ? "named"
+          : opened[first]?.resume
+            ? "fork"
+            : "created",
+    })
+  }
+  // `--continue` finds the session the target opens, whichever is the latest of the folder `orb mini` runs in.
+  const count = found.length
+  const first = opened.length
+  const continued = await captured(() => runMini({ server: { endpoint: { url: t.url } }, paths, continue: true }))
+  changes.count = undefined
+  expect(outcomes).toEqual(
+    rows.map((row) => ({
+      name: row.name,
+      exitCode: 0,
+      existing: row.existing,
+      directory: row.existing && folders[row.existing.sessionID],
+      changed: 0,
+      requests: row.requests,
+      opens: row.opens,
+    })),
+  )
+  expect(continued.exitCode).toBe(0)
+  expect(found[count]?.existing?.sessionID).toBe(opened[first]?.resume ? opened[first]?.sessionID : undefined)
 })
 
 // Whatever stops a Mini launch because of its mode flags is one line through `plain` and exit 1, before the frontend
@@ -1331,6 +1481,7 @@ test("orb mini stops on whatever stops its launch with one plain line and exit 1
       lines: stopped.stderr.split(/\r?\n/).filter(Boolean),
       raw: /\x1b\]|\x07|\x1b\[2J/.test(stopped.stderr),
       opened: opened.length - count,
+      bypass: bypasses.at(-1),
       mode: sessionID ? (await modeNow(t, sessionID))?.mode : undefined,
       selected: sessionID ? t.selections(sessionID).filter((selection) => selection.status === 200).length : 0,
       // A launch that stops before the create sends nothing; one stopped by the root guard after it made the session.
@@ -1344,6 +1495,8 @@ test("orb mini stops on whatever stops its launch with one plain line and exit 1
       lines: [expect.stringContaining(row.line)],
       raw: false,
       opened: 0,
+      // Every flag that asks for bypass makes it available, and only those tell the frontend that the launch asks for it.
+      bypass: row.flags.allowDangerouslySkipPermissions === true || row.flags.dangerouslySkipPermissions === true,
       mode: row.existing ? "default" : undefined,
       selected: 0,
       created:

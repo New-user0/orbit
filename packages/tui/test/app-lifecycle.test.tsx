@@ -2235,7 +2235,9 @@ for (const outcome of ["held", "refused", "create refused", "refused as managed"
 
 // A launch without mode flags hands the interface an empty request (clients-ux-19's `requested`): it selects nothing for
 // the first session, and its startup prompt waits for nothing, even where the server cannot report modes (a test gate
-// row). Mutations: send the empty request as a selection; hold the prompt until the request is confirmed.
+// row), once the person has accepted the bypass warning; without that a mode that cannot be read holds the start
+// (`dialog-bypass.test.tsx`, "a mode read that fails waits for a retry"). Mutations: send the empty request as a
+// selection; hold the prompt until the request is confirmed.
 for (const missing of [false, true])
   test(`a launch without mode flags selects nothing and sends its prompt: ${missing ? "older" : "current"} server`, async () => {
     await using state = await tmpdir()
@@ -2245,7 +2247,7 @@ for (const missing of [false, true])
       state: state.path,
       width: 120,
       height: 30,
-      config: { animations: false, tabs: { mode: "off" }, session: { sidebar: "hide" } },
+      config: { animations: false, tabs: { mode: "off" }, session: { sidebar: "hide", bypass_accepted: true } },
       args: { sessionID: "ses_root", prompt: "hi", mode: { candidates: [], allowBypass: false, auto: false } },
       fetch: sessionRoutes({ server, prompts }),
     })
@@ -2276,7 +2278,8 @@ for (const first of ["created", "opened"]) {
       await using setup = await createAppFixture({
         width: 120,
         height: 30,
-        config: { animations: false, tabs: { mode: "off" }, session: { sidebar: "hide" } },
+        // The warning before a bypass start was accepted: these rows are about the refusal.
+        config: { animations: false, tabs: { mode: "off" }, session: { sidebar: "hide", bypass_accepted: true } },
         args: {
           sessionID: creating ? undefined : "ses_root",
           prompt: "hi",

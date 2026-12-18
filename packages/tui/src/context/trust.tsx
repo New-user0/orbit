@@ -33,6 +33,9 @@ export function createTrustStatus(input: {
   const directory = createMemo(input.directory)
   const [status, setStatus] = createSignal<TrustStatus>()
   const [settled, setSettled] = createSignal(false)
+  // The folder `status` was read for. What was read for another folder says nothing about this one, even before the
+  // effect below has started this one's read.
+  const [readFor, setReadFor] = createSignal<string>()
   let generation = 0
   let timer: ReturnType<typeof setTimeout> | undefined
 
@@ -41,6 +44,7 @@ export function createTrustStatus(input: {
   // decides from this value and not from `status`, which may still hold an older one.
   const refresh = async (): Promise<TrustStatus | undefined> => {
     const attempt = ++generation
+    const folder = directory()
     return await input.client.api.location.trust
       // A server that takes the request and never answers would otherwise leave the terminal UI on its loading screen,
       // as nothing starts before the first answer. Two seconds, as `orb mini` allows; timing out is a failed read.
@@ -56,6 +60,7 @@ export function createTrustStatus(input: {
             batch(() => {
               setStatus(next)
               setSettled(true)
+              setReadFor(folder)
             })
           return next
         },
@@ -90,7 +95,12 @@ export function createTrustStatus(input: {
   // read answers: a read that fails or times out on a loaded machine does not put back the status from before the grant.
   // The read made right after it is newer than any read made before it, so none of those can put it back either.
   const accept = (granted: TrustStatus) => void setStatus(granted)
-  return { status, settled, refresh, accept }
+  return {
+    status: () => (readFor() === directory() ? status() : undefined),
+    settled,
+    refresh,
+    accept,
+  }
 }
 
 export const { use: useTrust, provider: TrustProvider, context: TrustContext } = createSimpleContext({
@@ -221,7 +231,19 @@ export const { use: useTrust, provider: TrustProvider, context: TrustContext } =
     return {
       /** The status of the folder in view: the current session's, or Home's. */
       status: current.status,
+      /**
+       * What is known of the folder in view: its status, or a folder that is not trusted when the read failed with no
+       * answer before it. Unset until the first read settles. Whatever runs work there, such as a startup prompt, waits
+       * for this to say trusted.
+       */
+      asked,
       held: createMemo(() => asksTrust(asked())),
+      /**
+       * Whether the question about the folder in view is due, open or waiting for its grant's answer. A grant answers
+       * once the server has reloaded that folder's config, so what is read about the folder after it is what the
+       * folder's own config says.
+       */
+      asking: createMemo(() => pending() !== undefined || granting()),
       /** Whether the prompts take typing: the folder in view was read, and is trusted unless it is another folder. */
       typing,
       pending,

@@ -148,7 +148,8 @@ export function modeServer(
         { status: refusal.status },
       )
     const mode = body?.mode as Mode
-    if (!available(id).includes(mode))
+    // A selection that makes bypass available can select it, as the server's does.
+    if (!available(id).includes(mode) && !(mode === "bypass" && body?.allow_bypass === true))
       return json(
         { _tag: "PermissionModeForbiddenError", mode, reason: "not_allowed", message: `${mode} is not available` },
         { status: 403 },
@@ -165,6 +166,8 @@ export function modeServer(
     sets: () => requests.filter((item) => item.method === "POST").map((item) => item.body!),
     gets: () => requests.filter((item) => item.method === "GET").length,
     mode: (id = sessions[0]!) => state.get(id)!.mode,
+    /** Whether the session holds `allow_bypass`. */
+    allows: (id = sessions[0]!) => state.get(id)!.allow_bypass,
     agent: (id = sessions[0]!) => agents.get(rootOf(id))!,
     /** Where the server publishes its events: the app fixture's event stream. */
     attach: (emitter: (event: OrbitEvent) => void) => {

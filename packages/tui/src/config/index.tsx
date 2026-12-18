@@ -2,7 +2,7 @@ export * as Config from "."
 
 import { createBindingLookup } from "@opentui/keymap/extras"
 import { Vcs } from "@orbit/schema/vcs"
-import { Schema } from "effect"
+import { Schema, SchemaGetter } from "effect"
 import { createContext, onCleanup, type JSX, useContext } from "solid-js"
 import { createStore, reconcile } from "solid-js/store"
 import { watch } from "fs"
@@ -220,6 +220,19 @@ export const Info = Schema.Struct({
         description: "Start new sessions in the TUI launch directory or inherit the active session location",
       }),
       permissions: Schema.optional(Schema.Unknown),
+      // Decoded from any value so that a bad one costs only itself and not the whole `session` key, which cli.json
+      // decodes as one (class 7). Only `true` is an acceptance.
+      bypass_accepted: Schema.optional(
+        Schema.Unknown.pipe(
+          Schema.decodeTo(Schema.UndefinedOr(Schema.Literal(true)), {
+            decode: SchemaGetter.transform((value) => (value === true ? true : undefined)),
+            encode: SchemaGetter.passthrough({ strict: false }),
+          }),
+        ),
+      ).annotate({
+        description:
+          "Set to true when you accept the warning that bypass permissions mode shows at start; read only from your own cli.json",
+      }),
       recap: Schema.optional(
         Schema.Struct({
           after_minutes: Schema.optional(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))).annotate({

@@ -4,7 +4,13 @@ import type { MiniFrontendInput } from "@orbit/tui/mini"
 import { setTimeout } from "node:timers/promises"
 import { readStdin } from "./util/io"
 import { createMiniHost, INTERACTIVE_INPUT_ERROR, usingInteractiveStdin } from "./mini-host"
-import { parseSessionTargetModel, resolveSessionTarget, type SessionTargetPreparation } from "./session-target"
+import {
+  findSession,
+  latestSessionOf,
+  parseSessionTargetModel,
+  resolveSessionTarget,
+  type SessionTargetPreparation,
+} from "./session-target"
 import { Env } from "./env"
 import type { Requested } from "./permission-flags"
 import { readMode, refuseAsRoot, selectLaunchMode } from "./permission-launch"
@@ -107,9 +113,11 @@ export async function runMini(input: MiniCommandInput) {
         }
       }
       const opened = { first: undefined as Awaited<ReturnType<typeof open>> | undefined }
+      // The frontend settles what its start decision left of the request: where only the folder `orb mini` started in
+      // turns bypass off, the request without bypass.
       const settle = mode
-        ? async () => {
-            opened.first = await open(sdk, new AbortController().signal, mode).catch((error: unknown) => {
+        ? async (launch: Requested) => {
+            opened.first = await open(sdk, new AbortController().signal, launch).catch((error: unknown) => {
               throw new MiniInputError(errorMessage(error))
             })
           }
@@ -153,6 +161,14 @@ export async function runMini(input: MiniCommandInput) {
         host: createMiniHost({ terminal, directory, paths: input.paths }),
         sdk,
         settle,
+        mode,
+        // Found as the target finds it, without selecting, forking or creating anything, so that its folder and its mode
+        // are asked about first.
+        existing: async (client) => {
+          if (!input.session && !input.continue) return
+          const found = await (input.session ? findSession(client, input.session) : latestSessionOf(client, directory))
+          return found && { sessionID: found.id, directory: found.location.directory, fork: input.fork === true }
+        },
         directory,
         target: resolveTarget,
         reconnect: connection.reconnect,

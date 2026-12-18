@@ -1214,6 +1214,8 @@ for (const [mode, selection] of [
           ORBIT_DEV_DIRECTORY: t.repo,
           ORBIT_CONFIG: undefined,
           ORBIT_CONFIG_CONTENT: undefined,
+          // The person accepted the bypass warning in `orb` before (dialog-bypass.test.tsx pins Mini's refusal without).
+          ORBIT_CLI_CONFIG_CONTENT: JSON.stringify({ session: { bypass_accepted: true } }),
         }),
         terminal: { cols: 120, rows: 40, data: (_terminal, data) => void screen.push(Buffer.from(data).toString()) },
       },
@@ -1343,6 +1345,8 @@ for (const row of [
           ORBIT_DEV_DIRECTORY: t.repo,
           ORBIT_CONFIG: undefined,
           ORBIT_CONFIG_CONTENT: undefined,
+          // The person accepted the bypass warning in `orb` before, so the root guard is what stops these launches.
+          ORBIT_CLI_CONFIG_CONTENT: JSON.stringify({ session: { bypass_accepted: true } }),
         }),
         terminal: { cols: 400, rows: 40, data: (_terminal, data) => void screen.push(Buffer.from(data).toString()) },
       },
