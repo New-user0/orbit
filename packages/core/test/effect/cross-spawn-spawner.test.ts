@@ -845,6 +845,67 @@ describe("cross-spawn spawner", () => {
       CORE_STALL_LIMIT,
     )
 
+    // A relative or empty entry of the child's PATH names the folder the child starts in, which can be a repository that
+    // is not trusted. Off Windows the spawn looked a bare name up on PATH as it is, so a program of that name in such an
+    // entry ran, and on Windows cross-spawn's own lookup read the entry the same way. Each row puts the entry first on the
+    // child's PATH and a decoy where it resolves: the program of PATH runs, and a name that only the folder holds fails as
+    // missing. Mutation: handing cross-spawn the bare name again runs the decoy.
+    for (const [entry, place] of [
+      ["bin", "bin"],
+      ["", "."],
+    ] as const) {
+      const kind = process.platform === "win32" ? "cmd" : "shebang"
+      const env = { PATH: `${entry}${path.delimiter}${process.env.PATH}` }
+
+      fx.effect(
+        `a bare name never starts a program of ${entry ? "a relative" : "an empty"} PATH entry (program on PATH)`,
+        Effect.gen(function* () {
+          const directory = yield* folder
+          const ran = yield* decoy(path.join(directory, place), onPathProgram, kind)
+          const expected = yield* ChildProcessSpawner.ChildProcessSpawner.use((svc) =>
+            svc.string(ChildProcess.make(which(onPathProgram) ?? onPathProgram, [], { stdin: "ignore" })),
+          )
+
+          const out = yield* withCurrentDirectoryOnPath(
+            ChildProcessSpawner.ChildProcessSpawner.use((svc) =>
+              svc.string(
+                ChildProcess.make(onPathProgram, [], { cwd: directory, env, extendEnv: true, stdin: "ignore" }),
+              ),
+            ),
+          )
+
+          expect(yield* Effect.promise(ran)).toEqual([])
+          if (process.platform === "win32") expect(out.trim()).toBe(expected.trim())
+          else expect(out).toContain("PATH=")
+        }),
+        CORE_STALL_LIMIT,
+      )
+
+      fx.effect(
+        `a bare name that only ${entry ? "a relative" : "an empty"} PATH entry holds fails as missing and starts nothing`,
+        Effect.gen(function* () {
+          const directory = yield* folder
+          const ran = yield* decoy(path.join(directory, place), "orbit-absent-prog", kind)
+
+          const result = yield* withCurrentDirectoryOnPath(
+            ChildProcessSpawner.ChildProcessSpawner.use((svc) =>
+              Effect.exit(
+                svc.exitCode(
+                  ChildProcess.make("orbit-absent-prog", [], { cwd: directory, env, extendEnv: true, stdin: "ignore" }),
+                ),
+              ),
+            ),
+          )
+
+          expect(yield* Effect.promise(ran)).toEqual([])
+          expect(Exit.isSuccess(result) ? { exitCode: result.value } : Cause.squash(result.cause)).toMatchObject({
+            reason: { _tag: "NotFound" },
+          })
+        }),
+        CORE_STALL_LIMIT,
+      )
+    }
+
     // The pager of `orb session list` on Windows is a bare `cmd` with `/c more`, started in the folder `orb` was typed in.
     // It only starts when the output is a terminal, which a test process does not have, so this row starts the same
     // command through the spawner: a `cmd.cmd` with a `#!` line in the folder ran ahead of the cmd.exe of PATH.
