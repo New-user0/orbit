@@ -4,7 +4,7 @@ import { directory, json } from "../fixture/tui-client"
 import { stringWidth } from "../../src/util/string-width"
 
 // Skill and command text comes from repository files, so the @ and / pickers draw it through `plain`.
-const hostile = "line\u001b]0;pwned\u0007 one\u202e\r\ntwo three"
+const hostile = "line\u001b]0;pwned\u0007 one‮\r\ntwo three"
 const location = { directory, project: { id: "proj_test", directory, canonical: directory } }
 
 // A clone names its files as it likes: the @ picker draws the names the server's file search found (`fs.find`, which
@@ -12,7 +12,7 @@ const location = { directory, project: { id: "proj_test", directory, canonical: 
 const files = [
   { path: "zzcut\rb.txt", type: "file" },
   { path: "zznotes\nsrc/auth.ts", type: "file" },
-  { path: "zzesc\u001b[2Jb\u202e.txt", type: "file" },
+  { path: "zzesc\u001b[2Jb‮.txt", type: "file" },
   { path: "zzgood.txt", type: "file" },
 ]
 

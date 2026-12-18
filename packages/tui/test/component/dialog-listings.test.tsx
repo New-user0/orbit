@@ -6,7 +6,7 @@ import { createAppFixture, promptReady } from "../fixture/app"
 import { directory, json } from "../fixture/tui-client"
 
 // Repository-supplied names and descriptions reach the pickers through `plain`: no control byte survives to the frame.
-const hostile = "line\u001b]0;pwned\u0007 one\u202e\r\ntwo three"
+const hostile = "line\u001b]0;pwned\u0007 one‮\r\ntwo three"
 
 test("the agent picker draws a hostile name and description without control characters", async () => {
   await using setup = await renderLocal({
@@ -47,10 +47,10 @@ test("the skill picker draws a hostile name and description without control char
 // sweep-m6-a-tui-frames (class 9, FU-M2-002): dialogs the session screen opens draw stored and model text written out.
 // Each frame holds a hostile record beside a plain one, the control. The hostile text adds a C1 CSI and a zero-width
 // space to the set-title sequence and the right-to-left override.
-const framed = "a\u001b]0;pwn\u0007b\u202ec\u009bd​e"
+const framed = "a\u001b]0;pwn\u0007b‮c\u009bd​e"
 const framedWritten = ["\\x1b", "\\x07", "\\u{202e}", "\\x9b"]
 // What strip-ansi leaves of program output: a lone BEL, BS and ESC, an override and a C1 CSI that starts nothing.
-const leftover = "a\u0007b\u0008c\u001b\u202ed\u009b e"
+const leftover = "a\u0007b\u0008c\u001b‮d\u009b e"
 
 const sessionInfo = {
   id: "ses_dialogs",
@@ -123,7 +123,7 @@ test("execute details dialog writes out hostile code, output and error", async (
       user("user-0", "Run it", 0),
       execute("assistant-0", {
         input: { code: `const plaincode = 1\n${framed}` },
-        content: [{ type: "text", text: `{"plainkey": "x\u202ey\u009b z"}\n\nLogs:\n${leftover}` }],
+        content: [{ type: "text", text: `{"plainkey": "x‮y\u009b z"}\n\nLogs:\n${leftover}` }],
       }),
     ])
     await click(setup, "execute")
