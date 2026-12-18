@@ -1,3 +1,4 @@
+import { plain } from "@orbit/flow/plain"
 import { Locale } from "../util/locale"
 import { stringWidth } from "../util/string-width"
 
@@ -53,11 +54,11 @@ export function footerStatuslinePolicy(input: {
     ],
   })
   const identity = (cells: number) => {
-    const name = input.model!.name
+    const name = plain(input.model!.name)
     const ellipsis = input.mono ? "..." : "\u2026"
     const text =
       stringWidth(name) > cells + stringWidth(ellipsis) ? Locale.takeWidth(name, cells).trimEnd() + ellipsis : name
-    return group("model", text + (input.model!.variant ? ` [${input.model!.variant}]` : ""), "text")
+    return group("model", text + (input.model!.variant ? ` [${plain(input.model!.variant)}]` : ""), "text")
   }
   const selected = new Map<FooterStatuslineGroup["id"], FooterStatuslineGroup>()
   if (input.permissionMode) selected.set("permissionMode", group("permissionMode", input.permissionMode, "text"))
@@ -108,7 +109,7 @@ export function footerStatuslinePolicy(input: {
     ...(input.model ? [identity(24)] : []),
     ...(input.context ? [group("context", input.context.full)] : []),
     ...(input.cost ? [group("cost", input.cost)] : []),
-    ...(input.provider ? [group("provider", input.provider)] : []),
+    ...(input.provider ? [group("provider", plain(input.provider))] : []),
     ...(input.menu ? [action("menu", input.menu)] : []),
     ...(input.model ? [identity(Infinity)] : []),
     ...input.work.filter((item) => item.expanded).map((item) => action(item.id, item, true)),

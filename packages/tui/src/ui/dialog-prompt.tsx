@@ -6,6 +6,7 @@ import { Show, createEffect, createSignal, onMount, type JSX } from "solid-js"
 import { Spinner } from "../component/spinner"
 import { useConfig } from "../config"
 import { useRenderer } from "@opentui/solid"
+import { putOwn } from "../util/put"
 
 export type DialogPromptProps = {
   title: string
@@ -68,7 +69,7 @@ export function DialogPrompt(props: DialogPromptProps) {
         run: async () => {
           const next = await props.onEditor?.(textarea.plainText).catch(() => undefined)
           if (next === undefined || textarea.isDestroyed) return
-          textarea.setText(next)
+          putOwn(textarea, next)
           textarea.gotoBufferEnd()
           textarea.focus()
         },

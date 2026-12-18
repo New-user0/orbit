@@ -98,10 +98,10 @@ for (const width of [40, 100]) {
       expect(copied[0]).toContain(source)
       expect(copied[0]).toContain("Reference: err_a1b2c3d4")
       app.mockInput.pressKey("i")
-      await app.waitFor(() => route?.data.type === "home" && !!route.data.prompt)
+      await app.waitFor(() => route?.data.type === "home" && !!route.data.initialPrompt)
       const current = route?.data
-      expect(current?.type === "home" && current.prompt?.text).toContain(source)
-      expect(current?.type === "home" && current.prompt?.text).toContain("matching reference err_a1b2c3d4")
+      expect(current?.type === "home" && current.initialPrompt?.text).toContain(source)
+      expect(current?.type === "home" && current.initialPrompt?.text).toContain("matching reference err_a1b2c3d4")
       expect(submitted).toEqual([])
     } finally {
       app.renderer.destroy()

@@ -119,6 +119,8 @@ export async function rewindApp(input: {
   keybinds?: Record<string, string>
   /** The clipboard the app writes to, such as `/copy`'s transcript. */
   clipboard?: TuiInput["clipboard"]
+  /** Draw with the renderer's guard, as the product does. */
+  guard?: true
 }) {
   const requests: Recorded[] = []
   let running = !!input.running
@@ -135,6 +137,7 @@ export async function rewindApp(input: {
     },
     args: { sessionID },
     clipboard: input.clipboard,
+    guard: input.guard,
     fetch: async (url, request) => {
       const body =
         request.method === "GET"

@@ -3,6 +3,7 @@ export * as VimAdapter from "./vim-adapter"
 import type { TextareaRenderable, WidthMethod } from "@opentui/core"
 import { displaySlice, promptOffsetWidth } from "../../prompt/display"
 import { Vim } from "./vim-state"
+import { putOwn } from "../../util/put"
 
 /**
  * Connects the pure engine to the prompt's textarea. The engine counts UTF-16 indexes; the textarea counts display
@@ -16,7 +17,9 @@ type Input = Pick<
   | "cursorOffset"
   | "setSelection"
   | "deleteSelection"
+  | "setText"
   | "insertText"
+  | "deleteRange"
   | "moveCursorUp"
   | "moveCursorDown"
 >
@@ -70,7 +73,7 @@ export function apply(input: Input, snap: Vim.Snapshot, result: Vim.Result) {
     }
     if (edit.insert) {
       input.cursorOffset = start
-      input.insertText(edit.insert)
+      putOwn(input, edit.insert, "insert")
     }
     return count + (removed ? 1 : 0) + (edit.insert ? 1 : 0)
   }, 0)
