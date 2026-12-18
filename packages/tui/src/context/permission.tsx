@@ -331,9 +331,6 @@ function createHomeMode(input: {
   read: () => Promise<ConfigEffective>
 }) {
   const [mode, show] = createSignal<Permission.Mode | "unknown">("unknown")
-  // The mode a create from this home starts in, as the last read says: "unknown" for an answer that does not say it,
-  // "failed" for a read that failed or timed out, and unset while a read is pending.
-  const [start, setStart] = createSignal<Permission.Mode | "unknown" | "failed">()
   let launch = input.launch
   let available: Permission.Mode[] = []
   let chosen: Permission.Mode | undefined
@@ -345,14 +342,13 @@ function createHomeMode(input: {
 
   function refresh() {
     show("unknown")
-    setStart(undefined)
-    const result = input.read().then(homePermissions, () => "failed" as const).then((permissions) => {
+    const result = input.read().catch(() => undefined).then((effective) => {
       if (result !== pending) return
       pending = undefined
-      if (!permissions || permissions === "failed") {
+      const permissions = homePermissions(effective)
+      if (!permissions) {
         presses = 0
         chosen = undefined
-        setStart(permissions ?? "unknown")
         return
       }
       if (!permissions.bypass && launch?.candidates[0] === "bypass") {
@@ -368,16 +364,14 @@ function createHomeMode(input: {
         launch = rest
       }
       const allow = permissions.bypass && launch?.allowBypass
-      const first =
+      const start =
         launch?.candidates.find((candidate) => candidate !== "auto" && (candidate !== "bypass" || allow)) ??
         permissions.mode
       available = ["default", "accept-edits", "plan"]
-      if (allow || (permissions.bypass && first === "bypass")) available.push("bypass")
+      if (allow || (permissions.bypass && start === "bypass")) available.push("bypass")
       available.push("dont-ask")
       if (chosen && !available.includes(chosen)) chosen = undefined
-      const begins = available.includes(first) ? first : "default"
-      setStart(begins)
-      show(chosen ?? begins)
+      show(chosen ?? (available.includes(start) ? start : "default"))
       while (presses > 0) {
         presses--
         cycle()
@@ -400,7 +394,6 @@ function createHomeMode(input: {
   refresh()
   return {
     mode,
-    start,
     refresh,
     cycle,
     // A home that was left holds no launch any more, unless its create waits for its read: the create or the open that

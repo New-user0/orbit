@@ -37,6 +37,18 @@ afterEach(() => {
   mock.restore()
 })
 
+// The text of the toast a frame shows, its lines joined, without its close button.
+const toastText = (frame: string) =>
+  frame
+    .split("\n")
+    .flatMap((line) => {
+      const from = line.indexOf("┃")
+      const to = line.lastIndexOf("┃")
+      return from >= 0 && to > from ? [line.slice(from + 1, to).trim().replace(/\s+x$/, "")] : []
+    })
+    .filter(Boolean)
+    .join(" ")
+
 const spellings: Array<{ name: string; launch: Launch }> = [
   {
     name: "a bypass launch into an opened session",
@@ -488,8 +500,11 @@ for (const row of [
 // mode. Mutation: take the read of a session that is not there as a failed read (the row shows "could not read").
 // Added by the test gate: leave the launch waiting for its session when a fork made at once fails (the fork row without
 // bypass never warns).
+// Added by the gate on 9559d696: a `--continue` that finds no session works on home too. Mutation: leave the launch
+// waiting for a session when the list has none (the row never warns).
 for (const row of [
   { name: "a session that is not found", args: { sessionID: "ses_missing", mode: bypassLaunch } },
+  { name: "a --continue that finds no session", args: { continue: true, mode: bypassLaunch }, listEmpty: true },
   { name: "a fork that fails", args: { sessionID: "ses_missing", fork: true, mode: bypassLaunch } },
   { name: "a session that is not found, with a configured bypass", args: { sessionID: "ses_missing" }, configured: "bypass" },
   {
@@ -501,7 +516,7 @@ for (const row of [
   },
 ])
   test(`a bypass launch whose session never opens warns on home: ${row.name}`, async () => {
-    await using run = await start({ args: row.args, configured: row.configured })
+    await using run = await start({ args: row.args, configured: row.configured, listEmpty: row.listEmpty })
 
     const frame = await warned(run)
     expect(frame).toContain("Welcome")
@@ -519,6 +534,66 @@ for (const row of [
     // read (the server is asked about a folder named "missing").
     expect(run.effectiveFolders.filter((folder) => folder !== "/work")).toEqual([])
   }, TUI_STALL_LIMIT)
+
+// Added by the gate on 9559d696: a `--continue` whose read of the latest session fails lands on home too, which then
+// warns, and shows the failure. The read is held until the placeholder's own failure has shown, so the failure it shows
+// is the last toast. Mutations: leave the launch waiting for its session when that read fails (the warning never
+// shows); drop the failure's toast (no frame shows the 503); let the placeholder's view settle the launch (the home it
+// leaves for warns while the read is held).
+test("a bypass --continue whose read of the latest session fails warns on home and shows the failure", async () => {
+  await using run = await start({
+    args: { continue: true, prompt: "hi", mode: bypassLaunch },
+    down: { list: true },
+    holdList: true,
+  })
+
+  await run.until((frame) => frame.includes("Session not found: dummy"), "the placeholder's failure")
+  await run.until((frame) => frame.includes("Welcome") && frame.includes("›"), "the home the placeholder leaves for")
+  await run.setup.flush()
+  await Bun.sleep(1000)
+  await run.until(() => true, "the frame while the read is held")
+  expect(run.frames.some((frame) => frame.includes(accept))).toBe(false)
+  run.list!.resolve()
+  await run.until((frame) => toastText(frame).includes("UnexpectedStatus: 503"), "the failure of the read")
+  const frame = await warned(run)
+  expect(frame).toContain("Welcome")
+  run.setup.mockInput.pressEnter()
+  await run.setup.waitFor(() => run.setup.renderer.isDestroyed)
+  await run.setup.ended
+  expect(process.exitCode).toBe(1)
+  expect({ prompts: run.prompts, creates: run.creates, selections: run.server.sets() }).toEqual({
+    prompts: [],
+    creates: [],
+    selections: [],
+  })
+}, TUI_STALL_LIMIT)
+
+// Added by the gate on 9559d696: what a person sends on the home a `--continue` start passes through while it reads the
+// latest session is held, and the session it then opens takes it into its input, unsent. The read is held. Mutation:
+// open the session without what was held (its input is empty).
+test("text sent on the home a --continue start passes through goes into the session it opens", async () => {
+  await using run = await start({ args: { continue: true }, holdList: true })
+
+  await run.until((frame) => frame.includes("Session not found: dummy"), "the placeholder's failure")
+  await run.until((frame) => frame.includes("Welcome") && frame.includes("›"), "the home the placeholder leaves for")
+  await run.setup.mockInput.typeText("typed")
+  run.setup.mockInput.pressEnter()
+  await run.until((frame) => frame.includes("› typed"), "the typed text kept in the input")
+  await run.setup.flush()
+  await Bun.sleep(500)
+  expect({ creates: run.creates, prompts: run.prompts }).toEqual({ creates: [], prompts: [] })
+  run.list!.resolve()
+  const frame = await run.until(
+    (frame) => !frame.includes("Welcome") && frame.includes("› typed"),
+    "the held text in the session's input",
+  )
+  expect(frame).not.toContain(accept)
+  // The session it opens is the one the read found, whose mode was read to decide it.
+  expect(run.server.gets()).toBeGreaterThan(0)
+  await run.setup.flush()
+  await Bun.sleep(300)
+  expect({ creates: run.creates, prompts: run.prompts }).toEqual({ creates: [], prompts: [] })
+}, TUI_STALL_LIMIT)
 
 // Added by the test gate: a fork starts in default (`PermissionMode.starting`), so a launch that does not ask for bypass
 // forks at once, without reading the session it forks, and the fork decides: it shows no warning, though the folder's
@@ -853,6 +928,40 @@ for (const row of [
     })
   }, TUI_STALL_LIMIT)
 
+// Added by the gate on 9559d696 (class 9): where only the start folder turns bypass off for a reason other than the
+// server's settings, the notice names that reason through `plain`, and names none where the server gives none, as an
+// older one does. Mutations: say "turned off by this server's settings" for every reason (no row shows "cannot be
+// used"); put the reason in unescaped (the first row draws the escape itself); put the parenthesised reason in whatever
+// it holds (the second row draws " (undefined)"); take a reason that is not a string as it came (`plain` throws on it,
+// and the third row never goes on).
+for (const row of [
+  {
+    name: "a reason with control characters",
+    reason: "marker-reason\n\x1b]0;x\x07",
+    shows: " (marker-reason\\n\\x1b]0;x\\x07)",
+  },
+  { name: "no reason", reason: undefined, shows: "" },
+  { name: "no reason where the reason is not a string", reason: 9876, shows: "" },
+])
+  test(`the notice where only the start folder turns bypass off names ${row.name}`, async () => {
+    await using run = await start({
+      args: { sessionID: "ses_root", prompt: "hi", mode: bypassLaunch },
+      sessionFolder: "/other",
+      folders: { "/work": false, "/other": true },
+      reasons: { "/work": row.reason },
+    })
+
+    const frame = await run.until(
+      (frame) => frame.includes("Bypass permissions mode cannot be used where"),
+      "the notice",
+    )
+    await run.until(() => run.prompts.length > 0, "the startup prompt")
+    expect(frame).not.toContain("\x1b")
+    expect(toastText(frame)).toContain(`Bypass permissions mode cannot be used where Orbit started${row.shows}.`)
+    expect(run.frames.some((frame) => frame.includes(accept))).toBe(false)
+    expect({ prompts: run.prompts, selections: run.server.sets() }).toEqual({ prompts: ["ses_root"], selections: [] })
+  }, TUI_STALL_LIMIT)
+
 // Fix round 2 (coordinator, 17 Dec, class 12): while the read that decides the warning is out, or the warning waits for
 // its answer, the prompt keeps what is typed and holds Enter. The held text goes into the session once the warning is
 // accepted, and No ends the terminal UI with nothing sent to any session. Rows: the mode read of the session `-s` opens,
@@ -1153,6 +1262,9 @@ const miniRows: MiniRow[] = [
   // warning, so the Mini starts without the key too.
   { name: "a bypass launch, key unset", bypass: true, requests: true, effective: effective(true), outcome: bypassLine },
   { name: "a bypass launch, key set", bypass: true, requests: true, accepted: true, outcome: "starts" },
+  // Added by the gate on 9559d696: the allow flag alone, once the warning was accepted, is settled too, so the session
+  // it opens is given bypass to switch to. Mutation: settle only a launch that names a mode (the row settles nothing).
+  { name: "the allow flag alone, key set", bypass: true, accepted: true, existing: { fork: false }, outcome: "starts" },
   { name: "a bypass launch where the server turns bypass off", bypass: true, requests: true, effective: effective(false), outcome: "starts" },
   { name: "a bypass launch on a server that does not report permissions", bypass: true, effective: { compatibility: true }, outcome: bypassLine },
   { name: "a bypass launch whose server cannot say", bypass: true, effective: "fails", outcome: unreadLine },
@@ -1182,6 +1294,17 @@ const miniRows: MiniRow[] = [
       outcome: "starts",
       notice: "turned off where Orbit started",
       settles: false,
+    },
+    // Added by the gate on 9559d696: what is settled is what the decision left of the request, the launch's next mode
+    // without bypass, not the request as the flags gave it. Mutation: settle the flags' request (bypass is settled).
+    {
+      name: `a bypass then plan launch into a ${fork ? "fork of a " : ""}session elsewhere, only the start folder off`,
+      launch: { candidates: ["bypass", "plan"], allowBypass: true, auto: false },
+      existing: { fork, folder: "/projects/other" },
+      folders: { "/projects/app": effective(false), "/projects/other": effective(true) },
+      outcome: "starts",
+      notice: "turned off where Orbit started",
+      settled: [{ candidates: ["plan"], allowBypass: false, auto: false }],
     },
     {
       name: `a bypass launch into a ${fork ? "fork of a " : ""}session in another folder where both permit it`,
@@ -1256,8 +1379,13 @@ for (const row of miniRows)
       expect({ result: run.result, stderr: run.written.stderr, order: run.order }).toEqual({
         result: { exitCode: 0 },
         stderr: row.notice ? [expect.stringContaining(row.notice)] : [],
-        order: [...(row.settles === false || (!row.bypass && !row.requests) ? [] : ["settle"]), "target", "lifecycle"],
+        order: [
+          ...(row.settles === false || (!row.bypass && !row.requests && !row.launch) ? [] : ["settle"]),
+          "target",
+          "lifecycle",
+        ],
       })
+      if (row.settled) expect(run.settled).toEqual(row.settled)
       return
     }
     expect({ result: run.result, order: run.order, stdout: run.written.stdout, selections: run.selections }).toEqual({
@@ -1270,3 +1398,249 @@ for (const row of miniRows)
     expect(run.written.stderr[0]).toContain(row.outcome)
     expect(run.written.stderr[0]).toEndWith("\n")
   }, TUI_STALL_LIMIT)
+
+// Added by the gate on 9559d696 (§2a.4, class 12): a home the person opens in another folder (`/open`) before the start
+// has acted is decided for that folder, whose configured mode can be bypass. Mutations: key a home's decision without
+// its folder (it is not decided again, and no warning shows); read the start folder for a create (the configured mode
+// of `/work` decides); take the start folder as home's folder (the same).
+test("a home opened in another folder before anything is sent is decided for that folder", async () => {
+  await using run = await start({
+    args: {},
+    folders: { "/work": true, "/other": true },
+    modes: { "/work": "default", "/other": "bypass" },
+    projects: ["/work", "/other"],
+  })
+
+  await run.until((frame) => frame.includes("Welcome") && frame.includes("›"), "home")
+  await run.setup.flush()
+  await Bun.sleep(500)
+  await openProject(run, "other")
+  const frame = await warned(run)
+  expect(frame).toContain("/other")
+  run.setup.mockInput.pressEnter()
+  await run.setup.waitFor(() => run.setup.renderer.isDestroyed)
+  await run.setup.ended
+  expect(process.exitCode).toBe(1)
+  expect(run.creates).toEqual([])
+}, TUI_STALL_LIMIT)
+
+// Added by the gate on 9559d696, forced timing: a decision for a home that was left before it answered decides nothing.
+// The read for `/other`, whose configured mode is bypass, is held while the person goes back to `/work`, and answers
+// there. Mutation: apply whichever decision answers (the late one shows the warning on the home in `/work`).
+test("a decision for a home left before it answered decides nothing", async () => {
+  await using run = await start({
+    args: {},
+    folders: { "/work": true, "/other": true },
+    modes: { "/work": "default", "/other": "bypass" },
+    projects: ["/work", "/other"],
+    holdEffective: "/other",
+  })
+
+  await run.until((frame) => frame.includes("Welcome") && frame.includes("›"), "home")
+  await run.setup.flush()
+  await Bun.sleep(500)
+  await openProject(run, "other")
+  await run.until(() => run.effectiveHeld.includes("/other"), "the read for /other")
+  await openProject(run, "work")
+  await run.until((frame) => frame.includes("Welcome") && frame.includes("/work"), "home in /work")
+  await run.setup.flush()
+  await Bun.sleep(500)
+  run.effectiveHold.resolve()
+  await run.setup.flush()
+  await Bun.sleep(1000)
+  await run.until(() => true, "the frame after the late answer")
+  expect(run.frames.some((frame) => frame.includes(accept))).toBe(false)
+}, TUI_STALL_LIMIT)
+
+// Added by the gate on 9559d696: the warning shows once per start, so a person who accepted it on one home is not asked
+// again on a home in another folder that would start in bypass. Mutation: forget the acceptance (the second home
+// warns).
+test("the warning accepted on one home is not shown again on another", async () => {
+  await using run = await start({
+    args: {},
+    folders: { "/work": true, "/other": true },
+    modes: { "/work": "bypass", "/other": "bypass" },
+    projects: ["/work", "/other"],
+  })
+
+  await warned(run)
+  run.setup.mockInput.pressArrow("down")
+  run.setup.mockInput.pressEnter()
+  await run.until((frame) => !frame.includes(accept) && frame.includes("›"), "home after Yes")
+  await run.setup.flush()
+  await Bun.sleep(500)
+  const count = run.frames.length
+  await openProject(run, "other")
+  await run.until((frame) => frame.includes("Welcome") && frame.includes("/other"), "home in /other")
+  await run.setup.flush()
+  await Bun.sleep(1000)
+  await run.until(() => true, "a frame")
+  expect(run.frames.slice(count).some((frame) => frame.includes(accept))).toBe(false)
+}, TUI_STALL_LIMIT)
+
+// Added by the gate on 9559d696: once the start has acted on its first session, a home opened later is not decided
+// again, so a folder whose configured mode is bypass does not warn there. Mutation: leave the start unacted when it
+// opens its session (the home in `/other` warns).
+test("a home opened after the start's session is not decided again", async () => {
+  await using run = await start({
+    args: { sessionID: "ses_root", prompt: "hi" },
+    folders: { "/work": true, "/other": true },
+    modes: { "/work": "default", "/other": "bypass" },
+    projects: ["/work", "/other"],
+  })
+
+  await run.until(() => run.prompts.length > 0, "the startup prompt")
+  await run.setup.flush()
+  await Bun.sleep(500)
+  await openProject(run, "other")
+  await run.until((frame) => frame.includes("Welcome") && frame.includes("/other"), "home in /other")
+  await run.setup.flush()
+  await Bun.sleep(1000)
+  await run.until(() => true, "a frame")
+  expect(run.frames.some((frame) => frame.includes(accept))).toBe(false)
+}, TUI_STALL_LIMIT)
+
+// Added by the gate on 9559d696: a bypass fork of a session the server does not have says so, as the session view does
+// for one it opens. Mutation: drop the notice (no frame shows it).
+test("a bypass fork of a session that is not there says so", async () => {
+  await using run = await start({ args: { sessionID: "ses_missing", fork: true, mode: bypassLaunch } })
+
+  await warned(run)
+  expect(run.frames.some((frame) => frame.includes("Session not found: ses_missing"))).toBe(true)
+}, TUI_STALL_LIMIT)
+
+// Added by the gate on 9559d696: an Enter on the empty input of the home a `--continue` start passes through holds
+// nothing, so the session it opens still takes its `--prompt`. The read of the latest session is held. Mutation: carry
+// whatever was held, empty or not (the session takes the empty input in place of `--prompt`, and nothing is sent).
+test("an Enter on the empty input of a home a --continue start passes through leaves --prompt alone", async () => {
+  await using run = await start({ args: { continue: true, prompt: "hi" }, holdList: true })
+
+  await run.until((frame) => frame.includes("Session not found: dummy"), "the placeholder's failure")
+  await run.until((frame) => frame.includes("Welcome") && frame.includes("›"), "the home the placeholder leaves for")
+  run.setup.mockInput.pressEnter()
+  await run.setup.flush()
+  await Bun.sleep(500)
+  expect(run.prompts).toEqual([])
+  run.list!.resolve()
+  await run.until(() => run.prompts.length > 0, "the startup prompt")
+  expect(run.prompts).toEqual(["ses_root"])
+}, TUI_STALL_LIMIT)
+
+// Added by the gate on 9559d696 (class 3): where both folders turn bypass off, the server in the session's folder
+// refuses the launch's request with its own notice, whichever door the launch comes through, also when it passes
+// through a home first. The home a fork or a `--continue` start passes through leaves the launch to that session's
+// decision. Mutations: let a home the launch passes through reduce the launch (the fork and held `--continue` rows show
+// no server notice); decide a home while the launch's session is still coming (the held `--continue` row, the same).
+for (const opens of [
+  { name: "-s", args: { sessionID: "ses_root" }, session: "ses_root", held: false },
+  { name: "--continue", args: { continue: true }, session: "ses_root", held: false },
+  { name: "--continue whose read is held", args: { continue: true }, session: "ses_root", held: true },
+  { name: "-s --fork", args: { sessionID: "ses_root", fork: true }, session: "ses_fork", held: false },
+])
+  test(`a bypass launch into a ${opens.name} session where both folders turn bypass off`, async () => {
+    await using run = await start({
+      args: { ...opens.args, prompt: "hi", mode: bypassThenEdits },
+      sessionFolder: "/other",
+      folders: { "/work": false, "/other": false },
+      holdList: opens.held,
+    })
+
+    if (opens.held) {
+      await run.until((frame) => frame.includes("Session not found: dummy"), "the placeholder's failure")
+      await run.until((frame) => frame.includes("Welcome") && frame.includes("›"), "the home it leaves for")
+      await run.setup.flush()
+      await Bun.sleep(1000)
+      run.list!.resolve()
+    }
+    await run.until((frame) => frame.includes("marker-managed"), "the notice")
+    await run.until(() => run.prompts.length > 0, "the startup prompt")
+    await run.setup.flush()
+    await Bun.sleep(300)
+    expect(run.frames.some((frame) => frame.includes(accept))).toBe(false)
+    expect({ prompts: run.prompts, selections: run.server.sets(), mode: run.server.mode(opens.session) }).toEqual({
+      prompts: [opens.session],
+      selections: [{ mode: "accept-edits", allow_bypass: true }],
+      mode: "accept-edits",
+    })
+  }, TUI_STALL_LIMIT)
+
+// Added by the gate on 9559d696 (class 7): a create whose launch names a mode starts in that mode whatever the folder's
+// configured mode, so its start reads nothing that could hold it, and a read that fails does not. Mutation: read the
+// folder's configured mode for that create too (the failed read holds the start with "could not read").
+test("a launch that names a mode starts from home without a read that could fail", async () => {
+  await using run = await start({
+    args: { prompt: "hi", mode: { candidates: ["plan"], allowBypass: false, auto: false } },
+    down: { effective: true },
+  })
+
+  await run.until(() => run.prompts.length > 0, "the startup prompt")
+  await run.setup.flush()
+  await Bun.sleep(300)
+  expect(run.frames.some((frame) => frame.includes("could not read the permission mode"))).toBe(false)
+  expect(run.creates.map((create) => create.permission_mode)).toEqual(["plan"])
+}, TUI_STALL_LIMIT)
+
+// Added by the gate on 9559d696 (class 3): on a home in another folder, where only the folder the terminal UI started
+// in turns bypass off, the launch drops bypass with its notice, and a create there starts in the mode the launch names,
+// not in that folder's configured bypass, so no warning shows. Mutation: let the configured mode decide a create whose
+// launch names a mode (the home in `/other` warns).
+test("a launch that names a mode shows no warning on a home whose configured mode is bypass", async () => {
+  await using run = await start({
+    args: { mode: { candidates: ["plan"], allowBypass: true, auto: false } },
+    folders: { "/work": false, "/other": true },
+    modes: { "/other": "bypass" },
+    projects: ["/work", "/other"],
+  })
+
+  await run.until((frame) => frame.includes("Welcome") && frame.includes("›"), "home")
+  await run.setup.flush()
+  await Bun.sleep(500)
+  await openProject(run, "other")
+  await run.until((frame) => frame.includes("turned off where Orbit"), "the notice")
+  await run.setup.flush()
+  await Bun.sleep(1000)
+  const frame = await run.until(() => true, "the home in /other after its decision")
+  expect(frame).toContain("plan mode on")
+  expect(run.frames.some((frame) => frame.includes(accept))).toBe(false)
+}, TUI_STALL_LIMIT)
+
+// Added by the gate on 9559d696 (class 3): on a home opened in another folder whose trust read is still out, that
+// folder's question comes before the bypass warning, as for any folder in view. The read is held. Mutation: let the
+// warning show before the folder in view has been read (it shows on `/other` while its read is held).
+test("a home opened in another folder asks about that folder before it warns", async () => {
+  await using run = await start({
+    args: {},
+    folders: { "/work": true, "/other": true },
+    modes: { "/other": "bypass" },
+    projects: ["/work", "/other"],
+    untrustedFolders: ["/other"],
+    holdTrust: "/other",
+  })
+
+  await run.until((frame) => frame.includes("Welcome") && frame.includes("›"), "home")
+  await run.setup.flush()
+  await Bun.sleep(500)
+  await openProject(run, "other")
+  await run.until(() => run.trustHeld.length > 0, "the trust read for /other")
+  await run.setup.flush()
+  await Bun.sleep(1000)
+  await run.until(() => true, "the frame while the read is held")
+  expect(run.frames.some((frame) => frame.includes(accept))).toBe(false)
+  run.trustHold.resolve()
+  await run.until((frame) => frame.includes(trustTitle) || frame.includes(accept), "the folder's question")
+  expect(run.frames.some((frame) => frame.includes(accept))).toBe(false)
+}, TUI_STALL_LIMIT)
+
+// Opens the project in `folder` (`/open`, filtered to it) and waits for its home.
+async function openProject(run: Awaited<ReturnType<typeof start>>, folder: string) {
+  await run.setup.mockInput.typeText("/open")
+  run.setup.mockInput.pressEnter()
+  await run.until((frame) => frame.includes("Projects"), "the open dialog")
+  await run.setup.flush()
+  await Bun.sleep(300)
+  await run.setup.mockInput.typeText(folder)
+  const other = folder === "work" ? "other" : "work"
+  await run.until((frame) => frame.includes(`Project /${folder}`) && !frame.includes(`Project /${other}`), "the filter")
+  run.setup.mockInput.pressEnter()
+  await run.until((frame) => frame.includes("Welcome") && !frame.includes("Projects"), "home")
+}

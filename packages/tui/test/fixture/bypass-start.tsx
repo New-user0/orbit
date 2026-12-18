@@ -4,6 +4,7 @@
 import { expect } from "bun:test"
 import type { TrustStatus } from "@orbit/client"
 import type { TuiInput } from "../../src/app"
+import type { LaunchMode } from "../../src/util/permission-mode"
 import { resolve } from "../../src/config"
 import { runMiniFrontend } from "../../src/mini/index"
 import type { MiniHost } from "../../src/mini/types"
@@ -40,9 +41,17 @@ export type Launch = {
   oddRead?: boolean
   /**
    * While a flag is set, that read fails (503), or for `older` the mode routes answer 404 as a server older than them
-   * does, or for `hang` the first session's mode read never answers.
+   * does, or for `hang` the first session's mode read never answers, or for `list` the session list `--continue` reads
+   * fails (503).
    */
-  down?: { effective?: boolean; mode?: boolean; older?: boolean; hang?: boolean; session?: boolean | "hang" }
+  down?: {
+    effective?: boolean
+    mode?: boolean
+    older?: boolean
+    hang?: boolean
+    session?: boolean | "hang"
+    list?: boolean
+  }
   /** The write of cli.json fails. */
   failWrite?: boolean
   /**
@@ -65,10 +74,30 @@ export type Launch = {
    */
   folders?: Record<string, boolean | "down">
   /**
+   * The `bypass_reason` `config.effective` gives, by folder, where `folders` turns bypass off there; a folder named
+   * with no value gives none, as a server older than the field does. A folder not named gives "managed".
+   */
+  reasons?: Record<string, unknown>
+  /**
    * Holds every `config.effective` read for this folder until the row releases it. The start's own reads (the plugins',
    * the hook policy's) are for the folder it started in, so a row holds another one, `sessionFolder`.
    */
   holdEffective?: string
+  /** Holds the session list `--continue` reads until the row releases it (`list`). */
+  holdList?: boolean
+  /** The session list `--continue` reads has no session in it. */
+  listEmpty?: boolean
+  /**
+   * The mode `config.effective` says a create that asks for none starts in, by folder, where `folders` names the
+   * folder; a folder not named here takes `configured`.
+   */
+  modes?: Record<string, string>
+  /** The projects the server lists, by the folder each one is in; none unless set. */
+  projects?: string[]
+  /** These folders are not trusted until a person trusts them, whatever `untrusted` says of the others. */
+  untrustedFolders?: string[]
+  /** Holds every trust read for this folder until the row releases it (`trustHold`). */
+  holdTrust?: string
 }
 
 // The session a fork of `ses_root` makes: it starts in default, as every fork does (`PermissionMode.starting`).
@@ -104,6 +133,7 @@ export async function start(launch: Launch) {
   const rootRead = Promise.withResolvers<void>()
   const missing = Promise.withResolvers<void>()
   const effectiveHold = Promise.withResolvers<void>()
+  const list = launch.holdList ? Promise.withResolvers<void>() : undefined
   // Set by a row: every `config.effective` read from then on is held too.
   const holding = { armed: false }
   // The folder of each `config.effective` read, in order, and the folder of each one held.
@@ -118,6 +148,11 @@ export async function start(launch: Launch) {
   const written: Array<Record<string, any>> = []
   const write = launch.holdWrite ? Promise.withResolvers<void>() : undefined
   const trust = { granted: launch.untrusted !== true }
+  // The folders of `untrustedFolders` a person has trusted since.
+  const granted = new Set<string>()
+  const trustHold = Promise.withResolvers<void>()
+  // The folder of each trust read held.
+  const trustHeld: string[] = []
   // Each trust status the server answered, in order.
   const answered: TrustStatus[] = []
   const setup = await createAppFixture({
@@ -137,8 +172,16 @@ export async function start(launch: Launch) {
     fetch: async (url, request) => {
       if (url.pathname === "/api/location/trust") {
         const folder = url.searchParams.get("location[directory]") ?? ""
-        if (request.method === "POST") trust.granted = true
-        const status: TrustStatus = trust.granted
+        if (folder === launch.holdTrust) {
+          trustHeld.push(folder)
+          await trustHold.promise
+        }
+        if (request.method === "POST") {
+          trust.granted = true
+          granted.add(folder)
+        }
+        const status: TrustStatus =
+          trust.granted && (!launch.untrustedFolders?.includes(folder) || granted.has(folder))
           ? { directory: folder, trusted: true, persistent: true, source: "saved", withheld: [] }
           : { directory: folder, trusted: false, persistent: true, withheld: [] }
         answered.push(status)
@@ -165,14 +208,37 @@ export async function start(launch: Launch) {
           { _tag: "PermissionModeForbiddenError", mode: "bypass", reason: "managed", message: "marker-managed" },
           { status: 403 },
         )
+      if (url.pathname === "/api/session" && request.method === "GET" && launch.holdList) await list?.promise
+      if (url.pathname === "/api/project" && launch.projects)
+        return json(
+          launch.projects.map((folder) => ({
+            id: `proj_${folder.replaceAll("/", "")}`,
+            canonical: folder,
+            name: `Project ${folder}`,
+            time: { created: 1, updated: 2 },
+            sandboxes: [],
+          })),
+        )
+      if (url.pathname === "/api/session" && request.method === "GET" && launch.listEmpty)
+        return json({ data: [], cursor: {} })
+      if (url.pathname === "/api/session" && request.method === "GET" && launch.down?.list)
+        return json({ _tag: "UnknownError", message: "down" }, { status: 503 })
       if (url.pathname === "/api/config/effective" && launch.down?.effective)
         return json({ _tag: "UnknownError", message: "down" }, { status: 503 })
       if (launch.folders && url.pathname === "/api/config/effective") {
         const permits = launch.folders[url.searchParams.get("location[directory]") ?? ""] ?? true
         if (permits === "down") return json({ _tag: "UnknownError", message: "down" }, { status: 503 })
-        const answer = effective(permits)
-        if (launch.configured === undefined) return json(answer)
-        return json({ ...answer, permissions: { ...answer.permissions, mode: launch.configured } })
+        const folder = url.searchParams.get("location[directory]") ?? ""
+        const answer =
+          launch.reasons && folder in launch.reasons && !permits
+            ? {
+                ...effective(false),
+                permissions: { bypass: false, bypass_reason: launch.reasons[folder], always: true, mode: "default" },
+              }
+            : effective(permits)
+        const mode = launch.modes?.[folder] ?? launch.configured
+        if (mode === undefined) return json(answer)
+        return json({ ...answer, permissions: { ...answer.permissions, mode } })
       }
       if (launch.permits !== undefined && url.pathname === "/api/config/effective") {
         const answer = effective(launch.permits)
@@ -201,7 +267,10 @@ export async function start(launch: Launch) {
         await missing.promise
       // The placeholder session a `--continue` start shows until it finds the latest session is not one the server has.
       if (/^\/api\/session\/dummy(\/|$)/.test(url.pathname))
-        return json({ _tag: "SessionNotFoundError", sessionID: "dummy", message: "Session not found: dummy" }, { status: 404 })
+        return json(
+          { _tag: "SessionNotFoundError", sessionID: "dummy", message: "Session not found: dummy" },
+          { status: 404 },
+        )
       if (/^\/api\/session\/ses_missing(\/|$)/.test(url.pathname))
         return json(
           { _tag: "SessionNotFoundError", sessionID: "ses_missing", message: "Session not found: ses_missing" },
@@ -214,7 +283,9 @@ export async function start(launch: Launch) {
         rootRead.resolve()
         if (rootReads.length === 1) await root?.promise
         if (launch.sessionFolder)
-          return json({ data: { ...fork, id: "ses_root", title: "Session ses_root", location: { directory: launch.sessionFolder } } })
+          return json({
+            data: { ...fork, id: "ses_root", title: "Session ses_root", location: { directory: launch.sessionFolder } },
+          })
       }
       return routes(url, request)
     },
@@ -240,6 +311,7 @@ export async function start(launch: Launch) {
     read,
     write,
     effectiveHold,
+    list,
     /** Holds every `config.effective` read made from now on until `effectiveHold` is resolved. */
     holdEffective: () => void (holding.armed = true),
     effectiveFolders,
@@ -250,6 +322,8 @@ export async function start(launch: Launch) {
     rootReads,
     root,
     trust,
+    trustHold,
+    trustHeld,
     answered,
     written,
     setup,
@@ -334,6 +408,10 @@ export type MiniRow = {
   notice?: string
   /** Whether a start settles the launch's mode; unset, it does whenever the launch asks for one. */
   settles?: boolean
+  /** The launch's mode request, in place of the one `bypass` and `requests` make. */
+  launch?: LaunchMode
+  /** What a start that goes on settles, where a row checks it. */
+  settled?: unknown[]
   /** Holds the named session's mode read: `reached` is called when it comes, and it answers once `release` settles. */
   hold?: { reached: () => void; release: Promise<void> }
   /** Where the Mini logs what it settles, resolves and draws, so a row can look at it while a read is held. */
@@ -395,11 +473,13 @@ export async function mini(row: MiniRow) {
       host: host(written),
       sdk,
       directory: "/projects/app",
-      mode: row.bypass
-        ? { candidates: row.requests ? ["bypass"] : [], allowBypass: true, auto: false }
-        : row.requests
-          ? { candidates: ["plan"], allowBypass: false, auto: false }
-          : undefined,
+      mode:
+        row.launch ??
+        (row.bypass
+          ? { candidates: row.requests ? ["bypass"] : [], allowBypass: true, auto: false }
+          : row.requests
+            ? { candidates: ["plan"], allowBypass: false, auto: false }
+            : undefined),
       existing: async () =>
         row.existing && {
           sessionID: "ses_root",
@@ -428,10 +508,9 @@ export async function mini(row: MiniRow) {
       model: undefined,
       variant: undefined,
       files: [],
-      tuiConfig: resolve(
-        { session: row.accepted === undefined ? {} : { bypass_accepted: row.accepted } } as never,
-        { terminalSuspend: false },
-      ),
+      tuiConfig: resolve({ session: row.accepted === undefined ? {} : { bypass_accepted: row.accepted } } as never, {
+        terminalSuspend: false,
+      }),
     },
     {
       createRuntimeLifecycle: async () => {

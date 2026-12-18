@@ -52,6 +52,9 @@ const found: Array<{
   readonly requests: boolean
 }> = []
 const changes: { count?: () => number } = {}
+// Where a row sets it, the request the frontend settles in place of the launch's own, as the frontend's start decision
+// leaves it where only the folder `orb mini` started in turns bypass off (`decideStart`).
+const decided: { launch?: Parameters<typeof realMini.runMiniFrontend>[0]["mode"] } = {}
 const realMini = await import("@orbit/tui/mini")
 mock.module("@orbit/tui/mini", () => ({
   ...realMini,
@@ -60,7 +63,7 @@ mock.module("@orbit/tui/mini", () => ({
     bypasses.push(input.mode?.allowBypass === true)
     const existing = await input.existing?.(input.sdk)
     found.push({ existing, changes: changes.count?.() ?? 0, requests: (input.mode?.candidates.length ?? 0) > 0 })
-    if (input.mode) await input.settle?.(input.mode)
+    if (input.mode) await input.settle?.(decided.launch ?? input.mode)
     for (const _ of [1, 2]) {
       const target = await input.target(input.sdk, AbortSignal.timeout(CLI_STALL_LIMIT - 10_000))
       opened.push({ sessionID: target.sessionID, resume: target.resume })
@@ -1147,6 +1150,32 @@ test("orb mini applies the launch's mode to the session it opens", async () => {
   expect(unread.stderr).toBe("")
   expect(reads).toEqual([])
   expect(t.created()[before]?.body?.permission_mode).toBe("accept-edits")
+})
+
+// Added by the gate on 9559d696: `orb mini` applies the request its frontend settles, which where only the folder it
+// started in turns bypass off is the launch's request without bypass, not the request as the flags gave it. Mutation:
+// apply the flags' request (the selection makes bypass available).
+test("orb mini applies the request its frontend settles, not the one its flags gave", async () => {
+  await using t = await launch()
+  const sessionID = await finished(t)
+  const paths = { home: process.cwd(), state: process.cwd(), log: process.cwd() }
+  const mode = requested({
+    permissionMode: Option.some("accept-edits"),
+    dangerouslySkipPermissions: false,
+    yolo: false,
+    auto: false,
+    allowDangerouslySkipPermissions: true,
+  })
+  expect(mode).toMatchObject({ candidates: ["accept-edits"], allowBypass: true })
+  decided.launch = mode && { ...mode, allowBypass: false }
+  const result = await captured(() =>
+    runMini({ server: { endpoint: { url: t.url } }, session: sessionID, mode, paths }),
+  ).finally(() => {
+    decided.launch = undefined
+  })
+  expect(result.exitCode).toBe(0)
+  expect(t.selections(sessionID).map((selection) => selection.body)).toEqual([{ mode: "accept-edits" }])
+  expect(await modeNow(t, sessionID)).toMatchObject({ mode: "accept-edits", allow_bypass: false })
 })
 
 // Control: a Mini launch without mode flags gives the frontend nothing to settle, so the frontend opens its first session

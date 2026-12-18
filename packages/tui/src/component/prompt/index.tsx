@@ -1359,7 +1359,6 @@ export function Prompt(props: PromptProps) {
       return false
     }
     hold(undefined)
-    if (!props.sessionID) local.permission.modeState.carry(undefined)
     // Prevent overlapping invocations (e.g. a double-pressed Enter, or the
     // input's native onSubmit racing another dispatch). Without this guard,
     // a second call slips past the empty-input check before the first call
