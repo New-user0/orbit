@@ -29,7 +29,7 @@ import { Credential } from "@orbit/core/credential"
 import { WellKnown } from "@orbit/core/wellknown"
 import { Watcher } from "@orbit/core/filesystem/watcher"
 import { AppProcess } from "@orbit/util/process"
-import { Deferred, Effect, Layer, Schema, Stream } from "effect"
+import { Deferred, Effect, Layer, Logger, Schema, Stream } from "effect"
 import { LayerNode } from "@orbit/util/effect/layer-node"
 import { AbsolutePath } from "@orbit/core/schema"
 import { testEffect } from "../lib/effect"
@@ -851,6 +851,47 @@ describe("config plugin reloads", () => {
         ),
       ),
     ),
+  )
+
+  // Class 4 (FU-M4-214). A reference whose path is rooted but names no drive is left out with a warning each time the
+  // config is read, a reload included: the config starts with no reference and a reload brings one such reference and a
+  // relative one, the control that shows the reload was read. Mutation: the reload going back to
+  // `ctx.reference.reload()` alone, with no `warnDriveless`, in `config/plugin/reference.ts` drops the warning.
+  ;(process.platform === "win32" ? it.live : it.live.skip)(
+    "warns of a reference that names no drive when a reload brings it, and leaves it out",
+    () => {
+      const warnings: string[] = []
+      return Effect.gen(function* () {
+        const bus = yield* Bus.Service
+        const plugins = yield* Plugin.Service
+        const references = yield* Reference.Service
+        const host = yield* PluginHost.make(plugins)
+        const test = yield* Config.Test
+        yield* ConfigReferencePlugin.Plugin.effect(host)
+        expect(yield* references.list()).toEqual([])
+
+        yield* test.setEntries([
+          referenceConfig(path.join(import.meta.dir, "orbit.json"), { rooted: "/references/rooted", docs: "./docs" }),
+        ])
+        yield* Effect.yieldNow
+        yield* bus.publish(Event.Updated, {})
+        yield* waitUntil(references.list().pipe(Effect.map((items) => items.some((item) => item.name === "docs"))))
+
+        expect((yield* references.list()).map((item) => item.name)).toEqual(["docs"])
+        expect(warnings.filter((line) => line.includes("/references/rooted"))).toHaveLength(1)
+      }).pipe(
+        Effect.provide(Config.testLayer([])),
+        Effect.provideService(Global.Service, Global.Service.of(Global.make())),
+        Effect.provide(
+          Logger.layer([
+            Logger.make((entry) => {
+              const text = JSON.stringify([entry.message])
+              if (text.includes("names no drive")) warnings.push(text)
+            }),
+          ]),
+        ),
+      )
+    },
   )
 })
 
