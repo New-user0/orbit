@@ -9529,3 +9529,17 @@ such characters or a backtick.
 
 **What to do:** Read `--format json` or `stream-json` when you need the exact text of the answer, and the JSON formats of
 the other commands when you need the exact stored value.
+
+## Exports, pickers and the diff viewer write control characters out
+
+`/copy` and `/export` write control characters from session text (messages, reasoning, tool names, input and output,
+shell commands and output, and the title) out as `\x1b`-style escapes; line breaks and tabs stay. The JSON export writes
+them as `\uXXXX`, which `JSON.parse` reads back as the original value. The stash list, the `/diff` viewer (patch lines,
+file names, branch names), the theme warnings printed at start, the names that the `@` and `/` pickers insert and the
+`/output-style` title do the same. The `/` picker now lines up its descriptions in one column, measured by drawn width.
+`/version` shows the version that `orb --version` prints.
+
+**Affects:** scripts that read an exported transcript for raw control characters, and anything that matched the old
+single-space gap between a command name and its description in the `/` picker.
+
+**What to do:** Read the JSON export when you need the exact stored text.

@@ -4929,9 +4929,14 @@ The program-wide register of every follow-up, these gaps included, with each one
   on a command record only.
 - **Text that the person did not write: what is still open.** The terminal UI and Mini write control characters out of
   message bodies with `bodyText` or `outputText` (task `clients-ux-60`), and every sink of model, stored and provider text
-  now has a drawn frame row (task `sweep-m6-a-tui-frames`, listed in How to test). Open, with no sanitizer: the markdown
-  export of a session. The prompt history search and the stash list, which draw text that the person typed or pasted,
-  have no escape of their own and rely on the renderer's guard, with no row of their own.
+  now has a drawn frame row (task `sweep-m6-a-tui-frames`, listed in How to test). The session export (`/copy` and `/export`, Markdown through `body` and `plain`, JSON through `json`), the stash list,
+  the `/diff` viewer (patch, file names, tree rows, branch titles), the theme discovery warnings, the `@` and `/`
+  insert sites of the terminal UI and Mini, the `/` picker's column and the `/output-style` title all write control
+  characters out now (task `sweep-m6-a-tui-pickers`; rows `test/rewind-command.test.tsx`,
+  `test/prompt/history-search.test.tsx`, `test/cli/tui/diff-viewer.test.tsx`, `test/theme.test.ts`,
+  `test/prompt/autocomplete-hostile.test.tsx` and `test/component/dialog-listings.test.tsx`). The prompt history search,
+  which draws text that the person typed, has no escape of its own and relies on the renderer's guard, with no row of
+  its own.
   The provider and model names, which `ConfigTrust` withholds from an untrusted folder (`providers`), pass `plain` in the
   Mini menu, the Mini status line, the full-screen picker's category header and flattened footer, `DialogModel`'s title
   and description (its Favorites and Recent sections too), and `local.model.parsed()`, which the prompt's model line and
