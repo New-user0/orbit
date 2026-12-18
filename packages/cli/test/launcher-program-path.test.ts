@@ -59,3 +59,34 @@ test.skipIf(!program)(
   },
   CLI_STALL_LIMIT,
 )
+
+// The same launcher when the only entry of PATH that holds the program is the clone's relative one: it finds none, starts
+// nothing, and still starts the build, as it does on a system without the program. (Starting the bare name again runs the
+// clone's program; dropping the check that none was found throws inside the same `try`, so it changes nothing.)
+test.skipIf(!program)(
+  `the launcher that npm installs starts no ${program || "probe"} when only a relative PATH entry holds one`,
+  async () => {
+    await using root = await tmpdir()
+    const clone = path.join(root.path, "clone")
+    const file = path.join(clone, "bin", program)
+    await Bun.write(file, `#!/bin/sh\necho ran >> '${path.join(clone, "ran.txt")}'\n`)
+    await fs.chmod(file, 0o755)
+
+    const child = Bun.spawn([Bun.which("node") ?? process.execPath, path.join(import.meta.dir, "../bin/orb.cjs")], {
+      cwd: clone,
+      env: { ...process.env, PATH: "bin", ORBIT_BIN_PATH: "/usr/bin/true" },
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+    })
+    const [stderr, , code] = await Promise.all([
+      new Response(child.stderr).text(),
+      new Response(child.stdout).text(),
+      child.exited,
+    ])
+
+    expect({ code, stderr }).toEqual({ code: 0, stderr: "" })
+    expect(await Bun.file(path.join(clone, "ran.txt")).exists()).toBe(false)
+  },
+  CLI_STALL_LIMIT,
+)
