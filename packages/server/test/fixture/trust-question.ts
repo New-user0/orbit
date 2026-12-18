@@ -13,6 +13,7 @@ import { LocationServiceMap } from "@orbit/core/location-service-map"
 import { ModelsDev } from "@orbit/core/models-dev"
 import { ProjectTrust } from "@orbit/core/project-trust"
 import { AbsolutePath } from "@orbit/core/schema"
+import { Session } from "@orbit/core/session"
 import { SessionTrust } from "@orbit/core/session/trust"
 import { WorkspaceTrust } from "@orbit/core/workspace-trust"
 import { WorktreeTable } from "@orbit/core/worktree/sql"
@@ -158,6 +159,16 @@ export async function world(options: { readonly linked?: boolean } = {}) {
         Effect.map((error) => ({ tag: error._tag, directory: error.directory })),
       ),
     )
+  // The folder a move of the session goes to, which the model's `session_move` asks before anything else.
+  const destination = (sessionID: string, directory: string) =>
+    Effect.runPromise(
+      Context.get(context, Session.Service)
+        .destination(Session.ID.make(sessionID), directory)
+        .pipe(
+          Effect.flip,
+          Effect.map((error) => ({ tag: error._tag, directory: "directory" in error ? error.directory : undefined })),
+        ),
+    )
   // What a question about the folder can leave behind: the Open list, working-tree rows and events that name the folder
   // (or, for a linked worktree, its main checkout), and processes started in it.
   const mine = (file: string) => inside(team, file) || (options.linked === true && inside(main, file))
@@ -198,6 +209,7 @@ export async function world(options: { readonly linked?: boolean } = {}) {
     outward,
     folder,
     requireAt,
+    destination,
     /** Forgets the processes started so far, so `left` counts only those a row's question starts. */
     forget: () => void started.splice(0),
     [Symbol.asyncDispose]: async () => {

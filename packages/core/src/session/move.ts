@@ -14,6 +14,7 @@ import { Instance } from "../instance/service.js"
 import { Location } from "../location.js"
 import { LocationServiceMap } from "../location-service-map.js"
 import { Project } from "../project.js"
+import { ProjectTrust } from "../project-trust.js"
 import { AbsolutePath, RelativePath } from "../schema.js"
 import { WorkspaceTrust } from "../workspace-trust.js"
 import { NotFoundError } from "./error.js"
@@ -109,13 +110,16 @@ const layer = Layer.effect(
       const info = yield* fs.stat(directory).pipe(Effect.orElseSucceed(() => undefined))
       if (!info) return yield* new DestinationNotFoundError({ directory })
       if (info.type !== "Directory") return yield* new DestinationNotDirectoryError({ directory })
-      const project = yield* projects.resolve(directory)
       // The session goes on in the folder it moves to, so that folder's project has to be trusted, decided as for any
-      // Location there: by its canonical folder. Nothing of it is built before that (trust-first, class 12).
-      const state = yield* trust.status(project.canonical)
+      // Location there: by its canonical folder. That is read from the files alone (`ProjectTrust.decidedBy`) before
+      // the project is resolved, because resolving writes the project row the Open dialog lists and its working-tree
+      // rows, so a refused move leaves nothing behind (trust-first, classes 3 and 12).
+      const state = yield* trust.status(yield* ProjectTrust.decidedBy(fs, directory))
       if (!state.trusted)
         return yield* new WorkspaceTrust.UntrustedError({ directory: state.directory, persistent: state.persistent })
-      return { directory, project }
+      // A repository git names beyond what the files settled is used only when its folder is trusted in its own right
+      // (`GitAccess.check`), so the project resolved now is covered too.
+      return { directory, project: yield* projects.resolve(directory) }
     })
 
     const resolveDestination = Effect.fn("SessionMove.resolveDestination")(function* (
