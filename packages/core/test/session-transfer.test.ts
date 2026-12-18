@@ -1390,7 +1390,8 @@ describe("SessionTransfer.import: text that goes back into the person's input", 
   // body with. A mention's place counts the cells of the prompt as typed, so a prompt the escape moved keeps its
   // attachment without a place; a plain prompt keeps both. The TUI rows that put the stored text back are in
   // `packages/tui/test/prompt/stored-prompts.test.tsx` and `packages/tui/test/mini/footer.values.test.tsx`. Mutation:
-  // store the prompt's text, the command or the shell command without `bodyText` (transfer.ts escapeImported) and the
+  // store the prompt's text, the command or the shell command without `bodyText`, or keep the place of a file, an agent or a
+  // skill mention (`agents: message.agents`, `place` removed around the skills; transfer.ts escapeImported), and the
   // hostile row fails.
   const created = { created: DateTime.makeUnsafe(2) }
   const mention = "@src/a.ts"
