@@ -906,6 +906,41 @@ describe("cross-spawn spawner", () => {
       )
     }
 
+    // An app execution alias on PATH (winget, wt, the Store's python, all in %LOCALAPPDATA%\Microsoft\WindowsApps) is a
+    // link that stat cannot follow, so the PATH lookup passed over it and a bare `winget` failed as missing, where the
+    // base and where.exe start it. The row runs the alias by its bare name, on this process's PATH and on a PATH that
+    // holds only the alias folder. It is skipped, with a line saying so, only where Windows has no winget alias.
+    // Mutation: dropping the alias step of `which` fails both spawns with NotFound.
+    fx.effect(
+      "a bare name starts an app execution alias on PATH",
+      Effect.gen(function* () {
+        if (process.platform !== "win32") return
+        // The test runner moves LOCALAPPDATA into its own home, so the alias folder is found on PATH.
+        const folders = (process.env.PATH ?? "")
+          .split(path.delimiter)
+          .filter((entry) => /[\\/]WindowsApps$/i.test(entry))
+        const links = yield* Effect.promise(() =>
+          Promise.all(folders.map((folder) => fs.lstat(path.join(folder, "winget.exe")).catch(() => undefined))),
+        )
+        const windowsApps = folders.find((_, index) => links[index]?.isSymbolicLink())
+        if (!windowsApps) {
+          console.log(`skipped: no winget app execution alias in a WindowsApps folder on PATH (${folders.join(", ")})`)
+          return
+        }
+
+        const version = (env?: Record<string, string>) =>
+          ChildProcessSpawner.ChildProcessSpawner.use((svc) =>
+            svc.string(ChildProcess.make("winget", ["--version"], { env, extendEnv: true, stdin: "ignore" })),
+          )
+        const onPath = yield* withCurrentDirectoryOnPath(version())
+        const onlyAliases = yield* version({ PATH: windowsApps })
+
+        expect(onPath.trim()).toMatch(/^v\d+\.\d+/)
+        expect(onlyAliases.trim()).toBe(onPath.trim())
+      }),
+      CORE_STALL_LIMIT,
+    )
+
     // The pager of `orb session list` on Windows is a bare `cmd` with `/c more`, started in the folder `orb` was typed in.
     // It only starts when the output is a terminal, which a test process does not have, so this row starts the same
     // command through the spawner: a `cmd.cmd` with a `#!` line in the folder ran ahead of the cmd.exe of PATH.

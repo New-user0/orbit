@@ -4242,8 +4242,13 @@ ran ahead of the `whoami.exe` that `PATH` holds. Every caller that passed a bare
 resolution and the Mercurial provider), `az` (the Azure provider), the pager of `orb session list`, and the command head
 of a formatter, a language server, an MCP server and an integration that a config chose. The old decoy rows planted
 `.exe` files and `@echo off` batch files, which a `#!` line never reaches. The spawner now finds every bare name with
-`which` on the child's `PATH` before cross-spawn sees it, and a name found on no `PATH` fails as missing. The status line
-off Windows starts `/bin/sh` by its path, since a bare `sh` was looked up on a `PATH` that may hold a relative entry.
+`which` on the child's `PATH` before cross-spawn sees it, and a name found on no `PATH` fails as missing. `which` also
+finds a Windows app execution alias in a `PATH` entry (`winget`, `wt`, the Store's `python` in
+`%LOCALAPPDATA%\Microsoft\WindowsApps`), a link that stat cannot follow and that the npm package passes over, so a bare
+name the base started still starts; it is still found on `PATH` only, never in the working folder
+(`packages/util/test/which.test.ts`, and the alias row of `packages/core/test/effect/cross-spawn-spawner.test.ts`). The
+status line off Windows starts `/bin/sh` by its path, since a bare `sh` was looked up on a `PATH` that may hold a
+relative entry.
 The review of that unit found three more starts by a bare name outside the spawner. The shell of a flow `check` was a
 bare `sh`, or a bare `cmd` on Windows, that Bun started in the run's folder, which in a folder that is not trusted is the
 clone, and that `cmd.exe` had no variable of its own, so it looked for the head of the command in the folder too. And

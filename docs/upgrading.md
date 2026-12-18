@@ -1189,7 +1189,8 @@ A program that Orbit's process spawner starts by its name alone, such as `hg`, `
 the first word of a formatter, language server, MCP server or integration command in your config, is now found on
 `PATH` only. A file of the same name in the working folder is never used, even on Windows, where the folder used to win
 over `PATH` when it held a `.cmd` or an extensionless file with a `#!` line. A program that is on no `PATH` now fails to
-start as missing. A relative `PATH` entry, or an empty one, is skipped.
+start as missing. A relative `PATH` entry, or an empty one, is skipped. A program installed on Windows as an app
+execution alias in a `PATH` folder, such as `winget`, `wt` or the Microsoft Store's `python`, still starts by its name.
 
 The shells that run a status line command and a flow `check` command are started by their paths: off Windows `/bin/sh`
 rather than the first `sh` on `PATH`, and on Windows the `cmd.exe` of the system folder. On Windows that `cmd.exe` no
