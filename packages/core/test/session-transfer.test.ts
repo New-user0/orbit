@@ -1400,7 +1400,11 @@ describe("SessionTransfer.import: text that goes back into the person's input", 
       text: "Add\x1b]0;pwn\x07 the\u202e par\x9bser\u200b\u2060\u2028.",
       stored: "Add\\x1b]0;pwn\\x07 the\\u{202e} par\\x9bser\\u{200b}\\u{2060}\\u{2028}.",
     },
-    { name: "a plain prompt, slash command and shell command (control)", text: "Add the parser.", stored: "Add the parser." },
+    {
+      name: "a plain prompt, slash command and shell command (control)",
+      text: "Add the parser.",
+      stored: "Add the parser.",
+    },
   ]
   for (const { name, text, stored } of rows)
     it.live(`an import stores ${name} written out`, () =>
@@ -1416,6 +1420,7 @@ describe("SessionTransfer.import: text that goes back into the person's input", 
             name: "src/a.ts",
             mention: { start: text.length + 1, end: text.length + 1 + mention.length, text: mention },
           }
+          const place = { start: text.length + 1, end: text.length + 1 + mention.length, text: mention }
           const [prompt, command, shell] = [
             SessionMessage.ID.create(),
             SessionMessage.ID.create(),
@@ -1423,7 +1428,15 @@ describe("SessionTransfer.import: text that goes back into the person's input", 
           ]
           const imported = yield* transfer.import({
             data: yield* sessionFile(setup.location, {}, [
-              { id: prompt, type: "user", text: `${text} ${mention}`, files: [file], time: created },
+              {
+                id: prompt,
+                type: "user",
+                text: `${text} ${mention}`,
+                files: [file],
+                agents: [{ name: "build", mention: place }],
+                skills: [{ id: Skill.ID.make("deploy"), name: Skill.Name.make("deploy"), mention: place }],
+                time: created,
+              },
               {
                 id: command,
                 type: "user",
@@ -1446,9 +1459,20 @@ describe("SessionTransfer.import: text that goes back into the person's input", 
           const messages = yield* sessions.messages({ sessionID: imported.id, order: "asc" })
           const row = (id: SessionMessage.ID) => messages.find((item) => item.id === id)
           const user = row(prompt)
-          expect(user?.type === "user" ? [user.text, user.files?.map((item) => item.mention)] : undefined).toEqual([
+          expect(
+            user?.type === "user"
+              ? [
+                  user.text,
+                  user.files?.map((item) => item.mention),
+                  user.agents?.map((item) => item.mention),
+                  user.skills?.map((item) => item.mention),
+                ]
+              : undefined,
+          ).toEqual([
             `${stored} ${mention}`,
             [text === stored ? file.mention : undefined],
+            [text === stored ? place : undefined],
+            [text === stored ? place : undefined],
           ])
           const slash = row(command)
           expect(slash?.type === "user" ? slash.command : undefined).toEqual({
