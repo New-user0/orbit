@@ -1354,6 +1354,16 @@ const listBlock = (frame: string) => {
   return lines.slice(start, end + 1).join("\n")
 }
 
+// What the transcript draws once a cell's conversation is in: the newest reply that its staged revert leaves, or the
+// revert's hint when it leaves no prompt. A cell with no messages draws nothing more.
+const drawn = (cell: Cell) => {
+  if (cell.messages?.length === 0) return ""
+  if (cell.revert === "msg_0001") return "/redo to restore"
+  if (cell.revert === "msg_0003") return "Added the parser."
+  if (cell.revert === "msg_0005") return "Renamed it."
+  return "Fixed the title."
+}
+
 test.each(matrix)("$entry on $row", async (cell) => {
   await using state = await tmpdir()
   await using setup = await rewindApp({
@@ -1364,10 +1374,13 @@ test.each(matrix)("$entry on $row", async (cell) => {
     answer: (request) => (request.path.endsWith("/inbox") ? json({ data: cell.inbox ?? [] }) : undefined),
   })
   // A running session is ready once its interrupt hint shows (an interrupted reply's footer also says "interrupted"); a
-  // waiting prompt once the transcript draws it.
+  // waiting prompt once the transcript draws it; the conversation once the transcript draws it too. The title comes in
+  // first, and an Esc pressed before the conversation is in finds nothing to rewind: on a loaded runner the picker then
+  // never opened (run 50213317334).
   await setup.waitForFrame(
     (frame) =>
       frame.includes("Rewind fixture") &&
+      frame.includes(drawn(cell)) &&
       (!cell.running || frame.includes("esc interrupt")) &&
       (!cell.inbox?.length || frame.includes("Waiting prompt")),
     { maxPasses: 200 },
