@@ -11,7 +11,8 @@
 // Mutations: answering `GET /api/location/trust` through a Location again fails rows 6, 7, 19 to 21 and 23 (a project
 // row); the same for the grant fails rows 8, 9, 20 and 21; `ProjectTrust.folder` or `SessionTrust.requireAt` through
 // `Project.resolve` fails rows 4, 5 and 12 to 18; `decidedBy` answering the folder itself fails row 23; resolving
-// a move's destination before its trust check (`SessionMove`) fails rows 25 and 26 (a project row, a working-tree row).
+// a move's destination before its trust check (`SessionMove`) fails rows 25 and 26 (a project row, a working-tree row);
+// deciding a move's destination by the folder named, not by `decidedBy`, fails row 27 (it names the worktree).
 import { NodeFileSystem } from "@effect/platform-node"
 import { Global } from "@orbit/util/global"
 import { expect, spyOn, test } from "bun:test"
@@ -322,6 +323,14 @@ const rows: Row[] = [
     prepare: session,
     ask: (w, id) => w.destination(String(id), w.team),
     answer: (w) => ({ tag: "WorkspaceTrust.UntrustedError", directory: w.team }),
+  },
+  {
+    name: "27. POST /api/session/:id/move to a linked worktree nobody opened is decided by its main checkout",
+    linked: true,
+    prepare: session,
+    ask: async (w, id) =>
+      refusal(await w.request(`/api/session/${id}/move`, { method: "POST", body: { directory: w.team } })),
+    answer: (w) => untrusted(w.main),
   },
 ]
 
