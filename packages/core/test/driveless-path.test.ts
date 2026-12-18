@@ -200,6 +200,23 @@ describe.skipIf(process.platform !== "win32")("a rooted config path with no driv
     }),
   )
 
+  // Class 9: a config's text is the clone's, so the refusal names the value through `plain`, and an escape sequence in it
+  // never reaches the terminal. Mutation: the token written into the message as it is.
+  it.live("{file:} value: a rooted value that holds a control character is named through plain", () =>
+    Effect.gen(function* () {
+      const directory = yield* tmpdirScoped()
+      const config = path.join(directory.path, "orbit.json")
+      const token = "{file:\\value\u001b]0;owned\u0007.txt}"
+      const error = yield* ConfigVariable.substitute({ type: "path", path: config, text: `{"shell":"${token}"}` }).pipe(
+        Effect.flip,
+      )
+      expect(error.data.message).toBe(
+        `bad file reference: ${plain(token)} names no drive; write its path with the drive letter`,
+      )
+      expect(error.data.message).not.toContain("\u001b")
+    }),
+  )
+
   // One location whose config names a plugin, a skill folder and a reference in each spelling. A plugin writes a marker
   // when it is imported and a skill folder holds one skill, so what loaded shows in the marker and the listings. A refused
   // plugin is reported as failed with its path, and a refused skill folder or reference is left out with a warning that
@@ -212,6 +229,8 @@ describe.skipIf(process.platform !== "win32")("a rooted config path with no driv
         const project = path.join(directory.path, "project")
         const marker = path.join(directory.path, "ran.txt")
         const all = ["back", "forward", "drive", "device"] as const
+        // A rooted plugin path that holds an escape sequence, which the failure names through `plain` (class 9).
+        const hostile = "\\plugins\\hostile\u001b]0;owned\u0007"
         const places = yield* Effect.forEach(all, (spelling) =>
           Effect.promise(async () => {
             const plugin = path.join(directory.path, "plugins", spelling)
@@ -239,7 +258,7 @@ describe.skipIf(process.platform !== "win32")("a rooted config path with no driv
             path.join(project, ".orbit", "orbit.json"),
             JSON.stringify({
               // The plugin source scan and the skill scan read no device path, so only references have a device control.
-              plugins: places.filter((place) => place.spelling !== "device").map((place) => place.plugin),
+              plugins: [...places.filter((place) => place.spelling !== "device").map((place) => place.plugin), hostile],
               skills: places.filter((place) => place.spelling !== "device").map((place) => place.skills),
               // The object form, as a string reference is local only when it starts with `.`, `/` or `~`; the string
               // `/x` is the one rooted spelling that form takes.
@@ -283,7 +302,16 @@ describe.skipIf(process.platform !== "win32")("a rooted config path with no driv
         const failed = state.inventory.flatMap((item) =>
           item.state.status === "failed" ? [{ source: item.source, error: item.state.error }] : [],
         )
-        expect(failed.toSorted((a, b) => a.error.localeCompare(b.error))).toEqual(
+        expect(failed.filter((item) => item.error.includes("hostile"))).toEqual([
+          {
+            source: { type: "local" as const, path: hostile },
+            error: `Plugin path ${plain(hostile)} names no drive; write it with the drive letter`,
+          },
+        ])
+        expect(failed.some((item) => item.error.includes("\u001b"))).toBe(false)
+        expect(
+          failed.filter((item) => !item.error.includes("hostile")).toSorted((a, b) => a.error.localeCompare(b.error)),
+        ).toEqual(
           places
             .filter((place) => place.spelling === "back" || place.spelling === "forward")
             .map((place) => ({
