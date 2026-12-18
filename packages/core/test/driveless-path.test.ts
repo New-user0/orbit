@@ -17,6 +17,7 @@ import { Reference } from "@orbit/core/reference"
 import { RepositoryCache } from "@orbit/core/repository-cache"
 import { AbsolutePath } from "@orbit/core/schema"
 import { Skill } from "@orbit/core/skill"
+import { WorktreeStrategies } from "@orbit/core/worktree/strategies"
 import { FSUtil } from "@orbit/util/fs-util"
 import { LayerNode } from "@orbit/util/effect/layer-node"
 import { Global } from "@orbit/util/global"
@@ -28,18 +29,27 @@ import { testEffect } from "./lib/effect"
 import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 // Class 4 (the FU-M4-214 class). On Windows `\x` and `/x` count as absolute but name no drive, so the file or folder a
-// config names that way depends on the drive of the working folder. Every config path that loads, reads or lists
-// something is held to one rule, `ConfigVariable.driveless`: a provider package, a plugin, a skill folder, a reference
-// and a `{file:}` value. Each row plants what the path names on the drive the test then works from, so that the rooted
-// spelling, read against the working folder's drive, would find it, and asserts that nothing of it is loaded and that the
-// refusal names the path. The drive spelling of the same place is the control, and so is the device spelling (`\\?\C:\x`)
-// where the surface accepts one. Mutation: each surface's `ConfigVariable.driveless` check removed (it goes back to
-// `path.isAbsolute`) loads the rooted rows, and the marker or the listing shows it.
+// config names that way depends on the drive of the working folder, and `C:x` names no root after its drive, so it is
+// read from the process's own folder on that drive. Every config path that loads, reads, watches or creates something is
+// held to one rule, `FSUtil.driveless`: a provider package, a plugin (and the plugin source scan), a skill folder, a
+// reference, a `{file:}` value, `worktree.directory` and `system_prompt_file` (`test/plugin/prompt-config.test.ts`), and
+// the CLI leaves such a `{file:}` or MCP `cwd` for core (`packages/cli/test/config-overlay.test.ts`). Each row plants
+// what the path names under the folder the test then works from, so that the rooted spelling, read against the working
+// folder's drive, and the drive-relative spelling, read from the working folder, would find it, and asserts that nothing
+// of it is loaded and that the refusal names the path. The drive spelling of the same place is the control, and so is the
+// device spelling (`\\?\C:\x`) where the surface accepts one. Mutations: each surface's `FSUtil.driveless` check removed
+// loads its rooted and drive-relative rows, and the drive-relative alternative dropped from `FSUtil.driveless` loads every
+// drive-relative row; the marker, the text or the listing shows it.
 
-describe("ConfigVariable.driveless", () => {
+describe("FSUtil.driveless", () => {
   const rows = [
     ["\\pkg\\x.js", true, false],
     ["/pkg/x.js", true, false],
+    ["/c/pkg/x.js", true, false],
+    ["C:pkg\\x.js", true, false],
+    ["c:x.js", true, false],
+    ["C:", true, false],
+    ["C:.\\x.js", true, false],
     ["C:\\pkg\\x.js", false, false],
     ["C:/pkg/x.js", false, false],
     ["\\\\host\\share\\x.js", false, false],
@@ -50,9 +60,9 @@ describe("ConfigVariable.driveless", () => {
     ["", false, false],
   ] as const
   test.each(rows)("%j is driveless on win32: %p, elsewhere: %p", (value, win32, posix) => {
-    expect(ConfigVariable.driveless(value, "win32")).toBe(win32)
-    expect(ConfigVariable.driveless(value, "linux")).toBe(posix)
-    expect(ConfigVariable.driveless(value, "darwin")).toBe(posix)
+    expect(FSUtil.driveless(value, "win32")).toBe(win32)
+    expect(FSUtil.driveless(value, "linux")).toBe(posix)
+    expect(FSUtil.driveless(value, "darwin")).toBe(posix)
   })
 })
 
@@ -107,14 +117,15 @@ const it = testEffect(
     }),
 )
 
-describe.skipIf(process.platform !== "win32")("a rooted config path with no drive is refused on Windows", () => {
-  // The spellings of one place: rooted with a backslash and with a slash (refused), and with its drive or as a device
-  // path (controls).
-  const spellings = (place: string) => {
+describe.skipIf(process.platform !== "win32")("a config path with no fixed place is refused on Windows", () => {
+  // The spellings of one place: rooted with a backslash and with a slash, and its drive with the path from `from`, the
+  // folder the test works from, after it (refused); and with its drive and root or as a device path (controls).
+  const spellings = (place: string, from: string) => {
     const rooted = place.slice(path.parse(place).root.length - 1)
     return {
       back: rooted,
       forward: rooted.replaceAll("\\", "/"),
+      relative: `${place.slice(0, 2)}${path.relative(from, place)}`,
       drive: place,
       device: `\\\\?\\${place}`,
     }
@@ -141,16 +152,16 @@ describe.skipIf(process.platform !== "win32")("a rooted config path with no driv
       (await Bun.file(marker).exists()) ? (await Bun.file(marker).text()).split("\n").filter(Boolean).toSorted() : [],
     )
 
-  it.live("provider package: the rooted spellings fail with a LoadError naming the path and import nothing", () =>
+  it.live("provider package: the spellings with no fixed place fail with a LoadError naming the path and import nothing", () =>
     Effect.gen(function* () {
       const directory = yield* tmpdirScoped()
       const marker = path.join(directory.path, "ran.txt")
       const specs = Object.fromEntries(
-        yield* Effect.forEach(["back", "forward", "drive", "device"] as const, (spelling) =>
+        yield* Effect.forEach(["back", "forward", "relative", "drive", "device"] as const, (spelling) =>
           Effect.promise(async () => {
             const file = path.join(directory.path, `provider-${spelling}.mjs`)
             await Bun.write(file, `${marked(marker, spelling)}export const model = () => ({})\n`)
-            return [spelling, spellings(file)[spelling]] as const
+            return [spelling, spellings(file, directory.path)[spelling]] as const
           }),
         ),
       ) as Record<Spelling, string>
@@ -159,15 +170,19 @@ describe.skipIf(process.platform !== "win32")("a rooted config path with no driv
         Effect.forEach(Object.entries(specs), ([spelling, spec]) =>
           Provider.loadPackage(spec).pipe(
             Effect.match({
-              onFailure: (error) => [spelling, { refused: String(error.cause).includes(plain(spec)) }] as const,
+              onFailure: (error) => [spelling, { refused: String(error.cause) }] as const,
               onSuccess: (loaded) => [spelling, { loaded: typeof loaded.model }] as const,
             }),
           ),
         ),
       )
+      const refused = (spec: string) => ({
+        refused: `Error: Provider package ${plain(spec)} names no drive, or no root after its drive; write its path in full with the drive letter`,
+      })
       expect(Object.fromEntries(outcomes)).toEqual({
-        back: { refused: true },
-        forward: { refused: true },
+        back: refused(specs.back),
+        forward: refused(specs.forward),
+        relative: refused(specs.relative),
         drive: { loaded: "function" },
         device: { loaded: "function" },
       })
@@ -175,15 +190,20 @@ describe.skipIf(process.platform !== "win32")("a rooted config path with no driv
     }),
   )
 
-  it.live("{file:} value: the rooted spellings fail the config naming the path and read nothing", () =>
+  it.live("{file:} value: the spellings with no fixed place fail the config naming the path and read nothing", () =>
     Effect.gen(function* () {
       const directory = yield* tmpdirScoped()
       const file = path.join(directory.path, "value.txt")
       yield* Effect.promise(() => Bun.write(file, "read"))
       const config = path.join(directory.path, "orbit.json")
+      const spelled = spellings(file, directory.path)
+      const refused = (spec: string) => ({
+        refused: true,
+        message: `bad file reference: ${plain(`{file:${spec}}`)} names no drive, or no root after its drive; write its path in full with the drive letter`,
+      })
       const outcomes = yield* within(
         directory.path,
-        Effect.forEach(Object.entries(spellings(file)), ([spelling, spec]) =>
+        Effect.forEach(Object.entries(spelled), ([spelling, spec]) =>
           ConfigVariable.substitute({ type: "path", path: config, text: `{"shell":"{file:${spec}}"}` }).pipe(
             Effect.match({
               onFailure: (error) => [spelling, { refused: error.data.path === config, message: error.data.message }],
@@ -193,14 +213,9 @@ describe.skipIf(process.platform !== "win32")("a rooted config path with no driv
         ),
       )
       expect(Object.fromEntries(outcomes)).toEqual({
-        back: {
-          refused: true,
-          message: `bad file reference: ${plain(`{file:${spellings(file).back}}`)} names no drive; write its path with the drive letter`,
-        },
-        forward: {
-          refused: true,
-          message: `bad file reference: ${plain(`{file:${spellings(file).forward}}`)} names no drive; write its path with the drive letter`,
-        },
+        back: refused(spelled.back),
+        forward: refused(spelled.forward),
+        relative: refused(spelled.relative),
         drive: { text: `{"shell":"read"}` },
         device: { text: `{"shell":"read"}` },
       })
@@ -218,7 +233,7 @@ describe.skipIf(process.platform !== "win32")("a rooted config path with no driv
         Effect.flip,
       )
       expect(error.data.message).toBe(
-        `bad file reference: ${plain(token)} names no drive; write its path with the drive letter`,
+        `bad file reference: ${plain(token)} names no drive, or no root after its drive; write its path in full with the drive letter`,
       )
       expect(error.data.message).not.toContain("\u001b")
     }),
@@ -226,16 +241,17 @@ describe.skipIf(process.platform !== "win32")("a rooted config path with no driv
 
   // One location whose config names a plugin, a skill folder and a reference in each spelling. A plugin writes a marker
   // when it is imported and a skill folder holds one skill, so what loaded shows in the marker and the listings. A refused
-  // plugin is reported as failed with its path, and a refused skill folder or reference is left out with a warning that
-  // names it.
+  // plugin is reported as failed with its path, and is passed on by the plugin source scan unread and unwatched; a refused
+  // skill folder or reference is left out with a warning that names it.
   it.live(
-    "plugin, skill folder and reference: the rooted spellings load nothing and are reported by path",
+    "plugin, skill folder and reference: the spellings with no fixed place load nothing and are reported by path",
     () =>
       Effect.gen(function* () {
         const directory = yield* tmpdirScoped()
         const project = path.join(directory.path, "project")
         const marker = path.join(directory.path, "ran.txt")
-        const all = ["back", "forward", "drive", "device"] as const
+        const all = ["back", "forward", "relative", "drive", "device"] as const
+        const refused = ["back", "forward", "relative"] as const
         // A rooted plugin path that holds an escape sequence, which the failure names through `plain` (class 9).
         const hostile = "\\plugins\\hostile\u001b]0;owned\u0007"
         const places = yield* Effect.forEach(all, (spelling) =>
@@ -254,15 +270,15 @@ describe.skipIf(process.platform !== "win32")("a rooted config path with no driv
             await fs.mkdir(reference, { recursive: true })
             return {
               spelling,
-              plugin: spellings(plugin)[spelling],
-              skills: spellings(skills)[spelling],
-              reference: spellings(reference)[spelling],
+              plugin: spellings(plugin, directory.path)[spelling],
+              skills: spellings(skills, directory.path)[spelling],
+              reference: spellings(reference, directory.path)[spelling],
             }
           }),
         )
         // The string form of `\x`, in a folder of its own so that only it can bring its warning. A string without a
         // drive letter, `.`, `/` or `~` in front reads as a git repository, so this one was dropped with no warning.
-        const stringBack = spellings(path.join(directory.path, "references", "string-back")).back
+        const stringBack = spellings(path.join(directory.path, "references", "string-back"), directory.path).back
         yield* Effect.promise(() =>
           fs.mkdir(path.join(directory.path, "references", "string-back"), { recursive: true }),
         )
@@ -319,7 +335,7 @@ describe.skipIf(process.platform !== "win32")("a rooted config path with no driv
         expect(failed.filter((item) => item.error.includes("hostile"))).toEqual([
           {
             source: { type: "local" as const, path: hostile },
-            error: `Plugin path ${plain(hostile)} names no drive; write it with the drive letter`,
+            error: `Plugin path ${plain(hostile)} names no drive, or no root after its drive; write it in full with the drive letter`,
           },
         ])
         expect(failed.some((item) => item.error.includes("\u001b"))).toBe(false)
@@ -327,10 +343,10 @@ describe.skipIf(process.platform !== "win32")("a rooted config path with no driv
           failed.filter((item) => !item.error.includes("hostile")).toSorted((a, b) => a.error.localeCompare(b.error)),
         ).toEqual(
           places
-            .filter((place) => place.spelling === "back" || place.spelling === "forward")
+            .filter((place) => refused.some((spelling) => spelling === place.spelling))
             .map((place) => ({
               source: { type: "local" as const, path: place.plugin },
-              error: `Plugin path ${plain(place.plugin)} names no drive; write it with the drive letter`,
+              error: `Plugin path ${plain(place.plugin)} names no drive, or no root after its drive; write it in full with the drive letter`,
             }))
             .toSorted((a, b) => a.error.localeCompare(b.error)),
         )
@@ -341,11 +357,87 @@ describe.skipIf(process.platform !== "win32")("a rooted config path with no driv
         ).toEqual(["plugin-drive"])
         expect(state.skills).toEqual(["skill-drive"])
         expect(state.references).toEqual(["ref-device", "ref-drive"])
-        for (const place of places.filter((place) => place.spelling === "back" || place.spelling === "forward")) {
+        // The plugin source scan watches each configured plugin folder it reads; only the drive spelling is one.
+        const watcher = yield* Watcher.Test
+        const watched = (yield* watcher.subscriptions()).map((item) => item.path)
+        expect(places.filter((place) => watched.includes(place.plugin)).map((place) => place.spelling)).toEqual(["drive"])
+        for (const place of places.filter((place) => refused.some((spelling) => spelling === place.spelling))) {
           expect(warnings.some((line) => line.includes(JSON.stringify(place.skills).slice(1, -1)))).toBe(true)
           expect(warnings.some((line) => line.includes(JSON.stringify(place.reference).slice(1, -1)))).toBe(true)
         }
         expect(warnings.some((line) => line.includes(JSON.stringify(stringBack).slice(1, -1)))).toBe(true)
+      }),
+    { timeout: CORE_STALL_LIMIT },
+  )
+
+  // `worktree.directory` names the folder new worktrees are made in. Each spelling is the config of a project of its own,
+  // read from the folder that holds the planted one, so that the rooted spelling names it and the drive-relative one
+  // names it from the working folder. A refused folder leaves the default (`<data>/worktree/<project>`) and is named in a
+  // warning. Mutation: the `FSUtil.driveless` check in the worktree config plugin removed configures the rooted spellings
+  // as the planted folder and the drive-relative one as a folder under the project.
+  it.live(
+    "worktree.directory: the spellings with no fixed place keep the default folder and are named in a warning",
+    () =>
+      Effect.gen(function* () {
+        const directory = yield* tmpdirScoped()
+        const place = path.join(directory.path, "trees")
+        yield* Effect.promise(() => fs.mkdir(place, { recursive: true }))
+        const spelled = spellings(place, directory.path)
+        const all = ["back", "forward", "relative", "drive"] as const
+        yield* Effect.forEach(all, (spelling) =>
+          Effect.promise(() =>
+            Bun.write(
+              path.join(directory.path, `project-${spelling}`, ".orbit", "orbit.json"),
+              JSON.stringify({ worktree: { directory: spelled[spelling] } }),
+            ),
+          ),
+        )
+        const warnings: string[] = []
+        const locations = yield* LocationServiceMap.Service
+        const configured = yield* within(
+          directory.path,
+          Effect.forEach(all, (spelling) =>
+            Effect.gen(function* () {
+              const plugins = yield* Plugin.Service
+              yield* plugins.awaitActivation
+              const strategies = yield* WorktreeStrategies.Service
+              const folder = strategies.get().directory
+              return [spelling, folder === place ? "configured" : path.basename(path.dirname(folder))] as const
+            }).pipe(
+              Effect.scoped,
+              Effect.provide(
+                locations.get(
+                  Location.Ref.make({ directory: AbsolutePath.make(path.join(directory.path, `project-${spelling}`)) }),
+                ),
+              ),
+            ),
+          ).pipe(
+            Effect.provide(
+              Logger.layer([
+                Logger.make((entry) => {
+                  const text = JSON.stringify(entry.message)
+                  if (text.includes("worktree folder not used")) warnings.push(text)
+                }),
+              ]),
+            ),
+          ),
+        )
+        expect(Object.fromEntries(configured)).toEqual({
+          back: "worktree",
+          forward: "worktree",
+          relative: "worktree",
+          drive: "configured",
+        })
+        expect(new Set(warnings)).toEqual(
+          new Set(
+            (["back", "forward", "relative"] as const).map((spelling) =>
+              JSON.stringify([
+                "worktree folder not used: its path names no drive, or no root after its drive; write it in full with the drive letter",
+                { path: spelled[spelling] },
+              ]),
+            ),
+          ),
+        )
       }),
     { timeout: CORE_STALL_LIMIT },
   )

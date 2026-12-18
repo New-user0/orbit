@@ -328,6 +328,17 @@ export namespace FSUtil {
     )
   }
 
+  /**
+   * Whether a path that a config names is read on Windows against what the reading process holds: rooted with no drive
+   * (`\x`, `/x`), which is read on the drive of its working folder, or a drive with no root after it (`C:x`, `C:`), which
+   * is read from its own folder on that drive. So the place such a path names depends on where the process started
+   * (class 4), and each config path that loads, reads, watches or creates something is refused when it is one. A drive
+   * path (`C:\x`), a share and a device path (`\\?\C:\x`) name their place, and off Windows no path is of this kind.
+   */
+  export function driveless(value: string, platform: NodeJS.Platform = process.platform) {
+    return platform === "win32" && /^(?:[\\/](?![\\/])|[A-Za-z]:(?![\\/]))/.test(value)
+  }
+
   /** Whether a path names the same place whichever process reads it (`fullyAbsolutePath` in `path.ts`). */
   export function fullyAbsolute(input: string, platform: NodeJS.Platform = process.platform) {
     return fullyAbsolutePath(input, platform)

@@ -8,7 +8,6 @@ import { Global } from "@orbit/util/global"
 import path from "path"
 import { Deferred, Effect, FiberMap, PubSub, Semaphore, Stream } from "effect"
 import { Config } from "../../config.js"
-import { ConfigVariable } from "../variable.js"
 import { Watcher } from "../../filesystem/watcher.js"
 import { Location } from "../../location.js"
 import { ProjectTrust } from "../../project-trust.js"
@@ -111,9 +110,8 @@ export const Plugin = define({
           continue
         }
         const expanded = item.startsWith("~/") ? path.join(global.home, item.slice(2)) : item
-        // A rooted path with no drive is read against the working folder's drive, so it names another folder wherever the
-        // process starts (class 4).
-        if (ConfigVariable.driveless(expanded)) {
+        // A path with no drive, or no root after its drive, names another folder wherever the process starts (class 4).
+        if (FSUtil.driveless(expanded)) {
           driveless.push(item)
           continue
         }
@@ -186,7 +184,7 @@ export const Plugin = define({
         const skills = new Map<Skill.ID, Skill.Info>()
         const current = sources()
         for (const item of current.driveless) {
-          yield* Effect.logWarning("skill folder not read: its path names no drive; write it with the drive letter", {
+          yield* Effect.logWarning("skill folder not read: its path names no drive, or no root after its drive; write it in full with the drive letter", {
             path: item,
           })
         }

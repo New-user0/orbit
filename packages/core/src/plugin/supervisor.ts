@@ -5,7 +5,6 @@ import { Cause, Deferred, Effect, Fiber, Layer, Queue, Stream } from "effect"
 import path from "path"
 import { realpath } from "node:fs/promises"
 import { ConfigPluginSource } from "../config/plugin/source.js"
-import { ConfigVariable } from "../config/variable.js"
 import { makeLocationNode } from "@orbit/util/effect/app-node"
 import { Bus } from "../bus.js"
 import { Npm } from "@orbit/util/npm"
@@ -78,14 +77,14 @@ const resolve = Effect.fn("PluginSupervisor.resolve")(function* (
       continue
     }
 
-    // A rooted path with no drive is read against the working folder's drive, so it names another plugin wherever the
-    // process starts (class 4). It is reported and never resolved, checked or imported.
-    if (ConfigVariable.driveless(operation.target)) {
+    // A path with no drive, or no root after its drive, names another plugin wherever the process starts (class 4). It is
+    // reported and never resolved, checked or imported.
+    if (FSUtil.driveless(operation.target)) {
       failures.set(operation.target, {
         source: pluginSource(operation.target),
         state: {
           status: "failed",
-          error: `Plugin path ${plain(operation.target)} names no drive; write it with the drive letter`,
+          error: `Plugin path ${plain(operation.target)} names no drive, or no root after its drive; write it in full with the drive letter`,
         },
         features: { server: true },
       })
@@ -403,7 +402,7 @@ const nodeDeps = [
 ] as const
 
 function pluginSource(target: string): Plugin.Source {
-  if (path.isAbsolute(target)) return { type: "local", path: target }
+  if (path.isAbsolute(target) || FSUtil.driveless(target)) return { type: "local", path: target }
   return { type: "package", target }
 }
 

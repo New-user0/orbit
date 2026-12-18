@@ -362,7 +362,9 @@ async function agentsLayer(value: string, cwd: string) {
 
 // Core resolves a relative {file:...} in the merged document against the folder it opens, which may be a clone that
 // ships a file of that name. A reference the person wrote means the folder of the file that holds it (or the folder
-// they typed an inline value in), so it is made absolute here. `~/` and absolute references stay as they are.
+// they typed an inline value in), so it is made absolute here. `~/` and absolute references stay as they are, and so
+// does a path with no drive, or no root after its drive, which core refuses (class 4): resolved here, it would name a
+// file in this process's own folder on that drive.
 function anchorFiles<T extends Json>(flag: string, layer: T, directory: string): T {
   const text = JSON.stringify(layer)
   if (!text.includes("{file:")) return layer
@@ -370,7 +372,8 @@ function anchorFiles<T extends Json>(flag: string, layer: T, directory: string):
     // A reference may hold {env:VAR} tokens, which core expands before it reads the file.
     text.replace(/\{file:((?:[^{}]|\{env:[^}]*\})+)\}/g, (token, reference: string) => {
       const expanded = leadingEnv(reference)
-      if (expanded.startsWith("{") || expanded.startsWith("~/") || path.isAbsolute(expanded)) return token
+      if (expanded.startsWith("{") || expanded.startsWith("~/") || path.isAbsolute(expanded) || FSUtil.driveless(expanded))
+        return token
       // Only the part before the first token is a path this process can resolve; the rest is core's to expand.
       const split = expanded.indexOf("{")
       const head = split < 0 ? expanded : expanded.slice(0, split)
@@ -391,7 +394,9 @@ function leadingEnv(reference: string) {
 }
 
 // A local server's program and working folder, when they are relative paths, mean the folder of the file that names
-// them, not the folder the run starts in. A bare program name is a PATH lookup and stays as it is.
+// them, not the folder the run starts in. A bare program name is a PATH lookup and stays as it is. A working folder
+// relative to a drive (`C:x`) stays as written for core to decide from the Location's folder: resolved here, it would
+// be this process's own folder on that drive (class 4).
 function anchor(server: Json, directory: string) {
   if (server.type !== "local") return server
   const command = server.command as ReadonlyArray<string>
@@ -401,7 +406,7 @@ function anchor(server: Json, directory: string) {
     ...(program !== undefined && /[\\/]/.test(program) && !path.isAbsolute(program)
       ? { command: [path.resolve(directory, program), ...command.slice(1)] }
       : {}),
-    ...(typeof server.cwd === "string" && !path.isAbsolute(server.cwd)
+    ...(typeof server.cwd === "string" && !path.isAbsolute(server.cwd) && !FSUtil.driveless(server.cwd)
       ? { cwd: path.resolve(directory, server.cwd) }
       : {}),
   }

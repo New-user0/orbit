@@ -32,16 +32,6 @@ type SubstituteInput = ParseSource & {
   within?: readonly string[]
 }
 
-/**
- * Whether a path is rooted but names no drive, as `\x` and `/x` are on Windows. Node counts them absolute, yet they are
- * read against the drive of the working folder, so what a config that names one loads would depend on where the process
- * started (class 4). A drive path (`C:\x`) and a share or device path (`\\host\share`, `\\?\C:\x`) name their
- * place, and off Windows no path is of this kind.
- */
-export function driveless(value: string, platform: NodeJS.Platform = process.platform) {
-  return platform === "win32" && /^[\\/](?![\\/])/.test(value)
-}
-
 /** Apply {env:VAR} and {file:path} substitutions to config text. */
 export const substitute = Effect.fn("ConfigVariable.substitute")(function* (input: SubstituteInput) {
   const text = input.within
@@ -78,11 +68,11 @@ const substituteFiles = Effect.fnUntraced(function* (input: SubstituteInput, tex
 
     const filePath = token.slice("{file:".length, -1)
     const expandedPath = filePath.startsWith("~/") ? path.join(os.homedir(), filePath.slice(2)) : filePath
-    if (driveless(expandedPath)) {
+    if (FSUtil.driveless(expandedPath)) {
       return yield* Effect.fail(
         new InvalidError({
           path: configSource,
-          message: `bad file reference: ${plain(token)} names no drive; write its path with the drive letter`,
+          message: `bad file reference: ${plain(token)} names no drive, or no root after its drive; write its path in full with the drive letter`,
         }),
       )
     }

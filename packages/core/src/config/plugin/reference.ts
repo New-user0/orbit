@@ -6,7 +6,7 @@ import { ConfigReference } from "@orbit/schema/config/reference"
 import path from "path"
 import { Effect } from "effect"
 import { Config } from "../../config.js"
-import { ConfigVariable } from "../variable.js"
+import { FSUtil } from "@orbit/util/fs-util"
 import { Reference } from "../../reference.js"
 import { AbsolutePath } from "../../schema.js"
 import { Global } from "@orbit/util/global"
@@ -78,9 +78,7 @@ const warnDriveless = (entries: readonly Entry[]) =>
 // repository object names no path.
 function driveless(entry: ConfigReference.Entry) {
   const value = typeof entry === "string" ? entry : "path" in entry ? entry.path : ""
-  return ConfigVariable.driveless(value) || (process.platform === "win32" && /^[A-Za-z]:(?![\\/])/.test(value))
-    ? value
-    : undefined
+  return FSUtil.driveless(value) ? value : undefined
 }
 
 function validAlias(name: string) {
