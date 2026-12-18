@@ -262,3 +262,29 @@ test("selecting an entry whose large paste was not kept warns before it is sent"
   await search(app, "summarise", "summarise [Pasted ~40 lines]")
   await app.setup.waitForFrame((frame) => frame.includes("A large paste in this prompt was not kept"))
 })
+
+// sweep-m6-a-tui-pickers (class 9, FU-M2-004): a stashed prompt holds whatever was pasted into it, so the stash list
+// draws its first line written out. The plain entry is the control. Mutation: drop `plain` in `dialog-stash.tsx`.
+test("the stash list draws a pasted entry with its control characters written out", async () => {
+  takeDraft(undefined)
+  await using state = await tmpdir()
+  const entry = (text: string, timestamp: number) =>
+    JSON.stringify({ prompt: JSON.parse(line({ text })), timestamp }) + "\n"
+  // The stash is read when the app starts.
+  await writeFile(
+    path.join(state.path, "prompt-stash.jsonl"),
+    entry("pasted a\u001b]0;pwn\u0007b\u202ec\u009bd", 1_000) + entry("plain stashed prompt", 2_000),
+  )
+  await using setup = await createAppFixture({ state: state.path, config: { animations: false } })
+  await setup.ready
+  await setup.waitForFrame((frame) => promptReady(frame))
+  setup.mockInput.pressKey("p", { ctrl: true })
+  await setup.waitForFrame((frame) => frame.includes("Commands"))
+  await Bun.sleep(50)
+  await setup.mockInput.typeText("Stash list")
+  await setup.waitForFrame((frame) => frame.includes("Stash list"))
+  setup.mockInput.pressEnter()
+  const frame = await setup.waitForFrame((frame) => frame.includes("plain stashed prompt") && frame.includes("pasted"))
+  expect(frame.split("\n").join("")).not.toMatch(/\p{C}/u)
+  expect(frame).toContain("pasted a\\x1b]0;pwn\\x07b\\u{202e}c\\x9bd")
+})

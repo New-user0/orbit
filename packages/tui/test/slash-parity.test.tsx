@@ -169,6 +169,20 @@ test("every command the reference has a name for is on the list", () => {
   for (const entry of slashParity) if (entry.state === "pending") expect(entry.task).toMatch(/^[a-z-]+-\d+[a-z]?$/)
 })
 
+// sweep-m6-a-tui-pickers (reference update of 2 Dec): the reference offers `/commit`, `/commit-push-pr`,
+// `/init-verifiers` and `/version` to everyone. The first three wait for agents-extensibility-19; `/version` is built, so
+// the source declares it and the list agrees with what is declared. Mutation: remove any one of the four entries, or
+// the command's registration in `app.tsx`.
+test("the reference's commit, commit-push-pr, init-verifiers and version commands are on the list", async () => {
+  const entry = (name: string) => slashParity.find((item) => item.name === name)
+  for (const name of ["commit", "commit-push-pr", "init-verifiers"])
+    expect(entry(name)).toEqual({ name, state: "pending", task: "agents-extensibility-19" })
+  expect(entry("version")).toEqual({ name: "version", state: "present", slash: ["version"] })
+  const source = registered(await declared())
+  expect(source.names.has("version")).toBe(true)
+  expect(problems(source)).toEqual([])
+})
+
 // Each kind of disagreement is found: the checks are the same function the test above runs on the real commands.
 const base = registered([
   { name: "agents", aliases: [] },

@@ -2444,3 +2444,54 @@ test.each([100, 160])("the sidebar source picker switches VCS sources at %i colu
     viewer.app.renderer.destroy()
   }
 })
+
+// sweep-m6-a-tui-pickers (class 9, FU-M2-080): a repository chooses its file names, its branch names and the lines of
+// its diffs, so the viewer draws each written out: the patch body, the file's header, its row in the tree and a branch
+// in the base picker. The space in the file's name stays. The plain file and branch are the control. Mutations, one per
+// site: drop `bodyText` on the patch, drop `plainPath` on the header or on the tree row, drop `plain` on the branch title.
+test("a hostile file name, branch name and patch line are drawn written out", async () => {
+  const name = "a\u001b]0;x\u0007b c.txt"
+  const written = "a\\x1b]0;x\\x07b c.txt"
+  const line = "const evil = 'p\u001b]0;pwn\u0007q\u202er\u009bs'"
+  const lineWritten = "p\\x1b]0;pwn\\x07q\\u{202e}r\\x9bs"
+  const files = [
+    {
+      file: name,
+      additions: 1,
+      deletions: 0,
+      status: "added",
+      patch: `--- /dev/null\n+++ b/${name}\n@@ -0,0 +1 @@\n+${line}\n`,
+    },
+    {
+      file: "plain.txt",
+      additions: 1,
+      deletions: 0,
+      status: "added",
+      patch: "--- /dev/null\n+++ b/plain.txt\n@@ -0,0 +1 @@\n+const plainLine = true\n",
+    },
+  ]
+  const viewer = await renderDiffViewer(files, {
+    width: 160,
+    height: 40,
+    kittyKeyboard: true,
+    branchesResponse: async () =>
+      json({ location: session.location, data: ["release", "feat\u001b]0;pwn\u0007x\u202ey\u009bz"] }),
+  })
+  try {
+    const frame = await viewer.app.waitForFrame((frame) => frame.includes("plain.txt") && frame.includes("const evil"))
+    expect(frame.split("\n").join("")).not.toMatch(/\p{C}/u)
+    // The header above the patch and the row in the tree.
+    expect(frame.split("\n").filter((row) => row.includes(written)).length).toBeGreaterThanOrEqual(2)
+    expect(frame).toContain(lineWritten)
+    expect(frame).toContain("plain.txt")
+
+    await chooseSource(viewer, 4)
+    const picker = await viewer.app.waitForFrame((frame) => frame.includes("Base branch") && frame.includes("release"))
+    // The diff behind the picker is the rows above; here only the branch's own text is looked for.
+    expect(picker).not.toContain("feat\u001b")
+    expect(picker).not.toContain("x\u202ey")
+    expect(picker).toContain("feat\\x1b]0;pwn\\x07x\\u{202e}y\\x9bz")
+  } finally {
+    viewer.app.renderer.destroy()
+  }
+})

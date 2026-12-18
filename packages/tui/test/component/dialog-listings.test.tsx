@@ -2,11 +2,11 @@ import { expect, test } from "bun:test"
 import { DialogAgent } from "../../src/component/dialog-agent"
 import { DialogSkill } from "../../src/component/dialog-skill"
 import { agent, renderLocal } from "../fixture/local"
-import { createAppFixture } from "../fixture/app"
+import { createAppFixture, promptReady } from "../fixture/app"
 import { directory, json } from "../fixture/tui-client"
 
 // Repository-supplied names and descriptions reach the pickers through `plain`: no control byte survives to the frame.
-const hostile = "line\u001b]0;pwned\u0007 one‮\r\ntwo three"
+const hostile = "line\u001b]0;pwned\u0007 one\u202e\r\ntwo three"
 
 test("the agent picker draws a hostile name and description without control characters", async () => {
   await using setup = await renderLocal({
@@ -47,10 +47,10 @@ test("the skill picker draws a hostile name and description without control char
 // sweep-m6-a-tui-frames (class 9, FU-M2-002): dialogs the session screen opens draw stored and model text written out.
 // Each frame holds a hostile record beside a plain one, the control. The hostile text adds a C1 CSI and a zero-width
 // space to the set-title sequence and the right-to-left override.
-const framed = "a\u001b]0;pwn\u0007b‮c\u009bd​e"
+const framed = "a\u001b]0;pwn\u0007b\u202ec\u009bd​e"
 const framedWritten = ["\\x1b", "\\x07", "\\u{202e}", "\\x9b"]
 // What strip-ansi leaves of program output: a lone BEL, BS and ESC, an override and a C1 CSI that starts nothing.
-const leftover = "a\u0007b\u0008c\u001b‮d\u009b e"
+const leftover = "a\u0007b\u0008c\u001b\u202ed\u009b e"
 
 const sessionInfo = {
   id: "ses_dialogs",
@@ -123,7 +123,7 @@ test("execute details dialog writes out hostile code, output and error", async (
       user("user-0", "Run it", 0),
       execute("assistant-0", {
         input: { code: `const plaincode = 1\n${framed}` },
-        content: [{ type: "text", text: `{"plainkey": "x‮y\u009b z"}\n\nLogs:\n${leftover}` }],
+        content: [{ type: "text", text: `{"plainkey": "x\u202ey\u009b z"}\n\nLogs:\n${leftover}` }],
       }),
     ])
     await click(setup, "execute")
@@ -159,4 +159,37 @@ test("timeline and fork lists write out a hostile stored prompt", async () => {
     const frame = await setup.waitForFrame((frame) => frame.includes(title) && frame.includes("plainprompt"))
     expectWrittenOut(frame, [...framedWritten, "Run it plainprompt"])
   }
+})
+
+// sweep-m6-a-tui-pickers (class 9, FU-M4-227): `/output-style` lists a style that the config names and that is not built
+// in by that name, and a config document a repository supplies can name one. The picker draws it written out, beside the
+// built-in styles (the control), and choosing it saves the name as configured. Mutation: `title: current()` again.
+test("/output-style draws a configured hostile style name written out", async () => {
+  const style = "s\u001b]0;x\u0007\u202e"
+  const saved: unknown[] = []
+  await using setup = await createAppFixture({
+    width: 110,
+    height: 40,
+    config: { animations: false },
+    fetch: async (url, request) => {
+      if (url.pathname === "/api/config") return json([{ type: "document", info: { output_style: style } }])
+      if (url.pathname === "/api/experimental/config" && request.method === "PATCH") {
+        saved.push(await request.json())
+        return new Response(null, { status: 204 })
+      }
+    },
+  })
+  await setup.ready
+  await setup.waitForFrame((frame) => promptReady(frame))
+  await setup.mockInput.typeText("/output-style")
+  await setup.waitForFrame((frame) => frame.includes("/output-style"))
+  setup.mockInput.pressEnter()
+  const frame = await setup.waitForFrame((frame) => frame.includes("From your output"))
+  expectWrittenOut(frame, ["s\\x1b]0;x\\x07\\u{202e}"])
+  for (const title of ["Default", "Explanatory", "Learning"]) expect(frame).toContain(title)
+  // The style the config names is the current one, so the list opens on it.
+  await Bun.sleep(50)
+  setup.mockInput.pressEnter()
+  await setup.waitFor(() => saved.length === 1)
+  expect(saved).toEqual([{ output_style: style }])
 })

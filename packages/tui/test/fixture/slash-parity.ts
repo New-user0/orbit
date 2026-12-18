@@ -67,6 +67,11 @@ export const slashParity: readonly SlashEntry[] = [
   pending("sandbox", "shell-safety-17a"),
   pending("insights", "clients-ux-62"),
   present("reload-plugins", "reload-plugins"),
+  // The reference's built-ins of its update of 2 Dec (sweep-m6-a-tui-pickers).
+  pending("commit", "agents-extensibility-19"),
+  pending("commit-push-pr", "agents-extensibility-19"),
+  pending("init-verifiers", "agents-extensibility-19"),
+  present("version"),
   // The other names and aliases of the commands above that Orbit registers.
   own("quit", "quit", "q"),
   own("usage", "usage"),

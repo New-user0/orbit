@@ -292,3 +292,115 @@ test.each([
   await until(() => written.length > 0, "the prompt on the clipboard")
   expect(written).toEqual([copied])
 })
+
+// sweep-m6-a-tui-pickers (class 9, FU-M2-003): `/copy` and `/export` write a transcript that a later `cat` or a paste
+// into a terminal shows, so the text from the session that reaches it is written out. Each part of an assistant message
+// (its text, its reasoning, a tool's name, input and output), a shell command and its output, and the session's title
+// carry ESC ] 0 … BEL, a C1 CSI and a right-to-left override; the plain user prompt and plain assistant text are the
+// control and keep their text. Line breaks and tabs stay.
+const hostile = "a\u001b]0;pwn\u0007b\u202ec\u009bd"
+const hostileWritten = "a\\x1b]0;pwn\\x07b\\u{202e}c\\x9bd"
+const hostileTitle = "Title " + hostile
+const exported = [
+  conversation[0],
+  {
+    ...conversation[1],
+    content: [
+      { type: "reasoning", text: "REASON" + hostile },
+      { type: "text", text: "TEXT" + hostile },
+      { type: "text", text: "Added the parser." },
+      {
+        type: "tool",
+        id: "call-hostile",
+        name: "tool" + hostile,
+        state: {
+          status: "completed",
+          input: { command: "INPUT" + hostile },
+          content: [{ type: "text", text: "OUT" + hostile + "\n\tindented" }],
+          metadata: {},
+        },
+        time: { created: now - 3 * 60 * 60_000 + 1100, completed: now - 3 * 60 * 60_000 + 1200 },
+      },
+    ],
+  },
+  {
+    id: "msg_0001a",
+    type: "shell",
+    shellID: "sh_export",
+    command: "echo SHELL" + hostile,
+    status: "exited",
+    exit: 0,
+    output: { output: "SHOUT" + hostile + "\n", cursor: 5, size: 5, truncated: false },
+    time: { created: now - 3 * 60 * 60_000 + 2000, completed: now - 3 * 60 * 60_000 + 2100 },
+  },
+  ...conversation.slice(2, 4),
+]
+
+/** Opens the app on the exported session and runs `keys` after typing `command`; gives back what the clipboard got. */
+async function transcript(command: string, keys: (setup: Awaited<ReturnType<typeof rewindApp>>) => Promise<void>) {
+  await using state = await tmpdir()
+  const written: string[] = []
+  await using setup = await rewindApp({
+    state: state.path,
+    messages: exported,
+    clipboard: {
+      read: async () => undefined,
+      write: async (value: string) => {
+        written.push(value)
+      },
+      dispose: async () => {},
+    },
+    answer: (request) =>
+      request.path === `/api/experimental/session/${sessionID}/export`
+        ? json({ data: { info: { ...session, title: hostileTitle }, messages: exported } })
+        : undefined,
+  })
+  await setup.waitForFrame((frame) => frame.includes("Renamed it."))
+  await setup.mockInput.typeText(command)
+  setup.mockInput.pressEnter()
+  await keys(setup)
+  await until(() => written.length > 0, "the transcript on the clipboard")
+  return written[0]!
+}
+
+// Mutation: drop `body` on the assistant text in `formatSessionTranscript` (or on any other part listed here).
+test("the Markdown transcript writes out control characters from every message part", async () => {
+  const text = await transcript("/copy", async () => {})
+  // No character of category C is left apart from the line breaks and the tab of the tool's output.
+  expect(text.replace(/[\n\t]/g, "")).not.toMatch(/\p{C}/u)
+  for (const part of ["Title ", "REASON", "TEXT", "tool", "INPUT", "OUT", "SHELL", "SHOUT"])
+    expect(text).toContain(part + hostileWritten)
+  expect(text).toContain("\n\tindented")
+  // The control: plain text is written as it was.
+  expect(text).toContain("## User\n\nAdd the parser\n")
+  expect(text).toContain("Added the parser.")
+})
+
+// Mutation: put `JSON.stringify` back for the JSON export in the session route's `/export`.
+test("the JSON export writes control characters as \\u escapes and parses back to the session", async () => {
+  const text = await transcript("/export", async (setup) => {
+    await setup.waitForFrame((frame) => frame.includes("Export session"))
+    await Bun.sleep(50)
+    // Markdown → JSON, choose it, then on to "copy" past the sanitize option.
+    setup.mockInput.pressTab()
+    setup.mockInput.pressEnter()
+    await setup.waitForFrame((frame) => frame.includes("◉ JSON"))
+    setup.mockInput.pressTab()
+    setup.mockInput.pressTab()
+    setup.mockInput.pressEnter()
+  })
+  // Only the line breaks of the indentation remain; a line ending the file is not part of the JSON.
+  expect(text.trimEnd().replace(/\n/g, "")).not.toMatch(/\p{C}/u)
+  for (const escape of ["\\u001b", "\\u0007", "\\u202e", "\\u009b"]) expect(text).toContain(escape)
+  // `JSON.parse` gives the session's text back as it was.
+  const parsed = JSON.parse(text)
+  expect(parsed.info.title).toBe(hostileTitle)
+  const assistant = parsed.messages.find((message: { id: string }) => message.id === "msg_0002")
+  expect(assistant.content.map((item: { text?: string; name?: string }) => item.text ?? item.name)).toEqual([
+    "REASON" + hostile,
+    "TEXT" + hostile,
+    "Added the parser.",
+    "tool" + hostile,
+  ])
+  expect(parsed.messages[0].text).toBe("Add the parser")
+})

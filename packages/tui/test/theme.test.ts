@@ -177,3 +177,46 @@ test("theme directories start at the folder the server decided for whenever it h
   // A server root below it, such as the start folder itself, is where the walk starts.
   expect(await found(app)).toEqual(["app"])
 })
+
+// sweep-m6-a-tui-pickers (class 9, FU-M3-374): theme discovery runs when the terminal UI starts, on the `themes` folder
+// a repository supplies, and a theme that does not parse is reported with one console line. A clone names that file and
+// writes its text, which the parser's message quotes, so both are written out. The warning is read where it lands, on
+// the stderr of a process that ran discovery, since the test does not replace `console.warn` (D4). The broken theme with
+// a plain name is the control. Mutations: drop `plain` on the file's name, then on the message.
+test("a theme file that does not parse is reported with its name written out", async () => {
+  await using tmp = await tmpdir()
+  await mkdir(path.join(tmp.path, "themes"))
+  // NTFS refuses C0 controls in a name but takes a right-to-left override; the other systems take both.
+  const name = process.platform === "win32" ? "bad\u202ename" : "bad\u001b]0;pwn\u0007\u202ename"
+  await writeFile(path.join(tmp.path, "themes", `${name}.json`), '{"a": \u001b]0;pwn\u0007}')
+  await writeFile(path.join(tmp.path, "themes", "plain.json"), "{,}")
+  const child = Bun.spawn(
+    [
+      process.execPath,
+      "-e",
+      "const { discoverThemes } = await import(process.env.DISCOVERY); await discoverThemes([process.env.THEMES])",
+    ],
+    {
+      env: {
+        ...process.env,
+        DISCOVERY: Bun.pathToFileURL(path.join(import.meta.dir, "../src/theme/discovery.ts")).href,
+        THEMES: tmp.path,
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+    },
+  )
+  const [stderr, code] = await Promise.all([new Response(child.stderr).text(), child.exited])
+  expect(code).toBe(0)
+  const lines = stderr.split(/\r?\n/).filter((line) => line.startsWith("Skipping "))
+  expect(lines).toHaveLength(2)
+  expect(stderr.replace(/\r?\n/g, "")).not.toMatch(/\p{C}/u)
+  const hostile = lines.find((line) => line.includes("bad"))!
+  expect(hostile).toContain("\\u{202e}name.json: ")
+  if (process.platform !== "win32") expect(hostile).toContain("bad\\x1b]0;pwn\\x07\\u{202e}name.json")
+  // The parser's message quotes the character it stopped at.
+  expect(hostile).toContain("\\x1b")
+  // The control: the plain file is named as it is.
+  const plainFile = path.join(tmp.path, "themes", "plain.json")
+  expect(lines.find((line) => line.includes("plain.json"))).toContain(`Skipping ${plainFile}: `)
+})
