@@ -316,7 +316,7 @@ const exported = [
         name: "tool" + hostile,
         state: {
           status: "completed",
-          input: { command: "INPUT" + hostile },
+          input: { command: "INPUT" + hostile, literal: "ESC\\u001b" },
           content: [{ type: "text", text: "OUT" + hostile + "\n\tindented" }],
           metadata: {},
         },
@@ -372,6 +372,9 @@ test("the Markdown transcript writes out control characters from every message p
   for (const part of ["Title ", "USER", "ses_rewind", "REASON", "TEXT", "tool", "INPUT", "OUT", "SHELL", "SHOUT"])
     expect(text).toContain(part + hostileWritten)
   expect(text).toContain("\n\tindented")
+  // A backslash followed by `u001b` in a tool's input is that text, not an escape: JSON doubles the backslash, and the
+  // transcript keeps it doubled. Mutation: drop the `|.` branch of the unescape in `formatSessionTranscript`.
+  expect(text).toContain('"literal": "ESC\\\\u001b"')
   // The control: plain text is written as it was.
   expect(text).toContain("## User\n\nAdd the parser\n")
   expect(text).toContain("Added the parser.")

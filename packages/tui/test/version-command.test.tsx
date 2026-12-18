@@ -53,6 +53,8 @@ test.each([
   await Bun.sleep(100)
   // The menu offers the command by its name; with nothing registered under it, the menu offers others that match.
   expect(setup.captureCharFrame()).toMatch(/┃ \/version\b/)
+  // Its row says what it does, as the other commands' rows do. Mutation: drop the `description` of `app.version`.
+  expect(setup.captureCharFrame()).toContain("Show the version this terminal UI is running")
   setup.mockInput.pressEnter()
   await setup.waitForFrame((frame) => shown(frame) > before)
 })

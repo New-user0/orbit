@@ -2,13 +2,15 @@ import { DialogSelect, type DialogSelectRef } from "../ui/dialog-select"
 import { useThemes } from "../context/theme"
 import { useDialog } from "../ui/dialog"
 import { onCleanup } from "solid-js"
+import { plain } from "@orbit/util/plain"
 
 export function DialogThemeList() {
   const themes = useThemes()
   const options = Object.keys(themes.all())
     .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }))
     .map((value) => ({
-      title: value,
+      // A theme's name is its file's name, which a cloned folder chooses (class 9); `value` stays the name that is looked up.
+      title: plain(value),
       value: value,
     }))
   const dialog = useDialog()

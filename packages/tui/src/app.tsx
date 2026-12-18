@@ -1006,6 +1006,7 @@ function App() {
       {
         name: "app.version",
         title: "Version",
+        description: "Show the version this terminal UI is running",
         category: "System",
         slash: { name: "version" },
         run: () => {

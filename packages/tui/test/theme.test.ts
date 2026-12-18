@@ -252,3 +252,29 @@ test.skipIf(process.platform !== "win32")("a themes folder that leads to a share
   expect(lines).toHaveLength(1)
   expect(lines[0]).toBe(`Skipping ${tmp.path}${path.sep}a\\u{202e}b${path.sep}themes: it leads to a network share`)
 })
+
+// Class 9 and class 4 (sweep-m6-a-tui-pickers): a folder named by a share spelling, `\\?\UNC\host\share`, is skipped before
+// anything is read, and the line names it written out. No mapped drive is involved: the spelling is read, not opened. Windows
+// only, since no other system has one. Mutation: drop `plain` on the file in `skipShare`.
+test.skipIf(process.platform !== "win32")("a themes folder named by a share spelling is skipped with its name written out", async () => {
+  const child = Bun.spawn(
+    [
+      process.execPath,
+      "-e",
+      "const { discoverThemes } = await import(process.env.DISCOVERY); console.log(JSON.stringify(await discoverThemes([process.env.THEMES])))",
+    ],
+    {
+      env: {
+        ...process.env,
+        DISCOVERY: Bun.pathToFileURL(path.join(import.meta.dir, "../src/theme/discovery.ts")).href,
+        THEMES: "\\\\?\\UNC\\nohost.invalid\\a‮b",
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+    },
+  )
+  const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited])
+  expect(code).toBe(0)
+  expect(stdout.trim()).toBe("{}")
+  expect(stderr.trim()).toBe("Skipping \\\\?\\UNC\\nohost.invalid\\a\\u{202e}b\\themes: it leads to a network share")
+})
