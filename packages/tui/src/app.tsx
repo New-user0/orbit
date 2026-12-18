@@ -1004,6 +1004,15 @@ function App() {
         },
       },
       {
+        name: "app.version",
+        title: "Version",
+        category: "System",
+        slash: { name: "version" },
+        run: () => {
+          toast.show({ variant: "info", message: `Orbit ${plain(app.version)}` })
+        },
+      },
+      {
         name: "session.context",
         title: "Context window",
         category: "Session",

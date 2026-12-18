@@ -18,6 +18,7 @@ import { DiffFileMenu } from "./diff-viewer-file-menu"
 import { DiffViewerImage, isDiffImageFile } from "./diff-viewer-image"
 import { DialogSelect } from "../../ui/dialog-select"
 import { EmptyBorder } from "../../ui/border"
+import { bodyText, plain, plainPath } from "@orbit/util/plain"
 import { FilePath } from "../../ui/file-path"
 import { getScrollAcceleration } from "../../util/scroll"
 import { createDebouncedSignal } from "../../util/signal"
@@ -273,7 +274,7 @@ function DiffBaseDialog(props: {
       noMatchView={<Empty />}
       footer={<text fg={theme.text.muted}>Remembered until the TUI exits</text>}
       options={(branches.loading || branches.error ? [] : (branches()?.data ?? [])).map((name) => ({
-        title: name,
+        title: plain(name),
         value: name,
         onSelect() {
           props.onSelect(name)
@@ -979,7 +980,7 @@ export function DiffViewerContent(props: {
                             >
                               <box flexGrow={1} minWidth={0}>
                                 <FilePath
-                                  value={entry.file.file}
+                                  value={plainPath(entry.file.file)}
                                   maxWidth={Math.max(1, patchPaneWidth() - countsWidth() - 2)}
                                   fg={theme.text.muted}
                                   basenameFg={reviewed() ? theme.text.muted : theme.text.base}
@@ -1043,7 +1044,7 @@ export function DiffViewerContent(props: {
                                         patchDiffByFileIndex.set(entry.fileIndex, component)
                                         onCleanup(() => patchDiffByFileIndex.delete(entry.fileIndex))
                                       }}
-                                      diff={patch()}
+                                      diff={bodyText(patch())}
                                       scroll={() => scroll}
                                       hunkFg={theme.diff.text.hunkHeader}
                                       view={entry.file.status === "modified" ? view() : "unified"}

@@ -154,9 +154,10 @@ test("the aliases this task adds open the same commands as the longer names", as
   // The menu offers the command under the name typed, with the title of `/reload`; a name nothing registers draws
   // "No matching commands" instead.
   const menu = await setup.waitForFrame(
-    (frame) => frame.includes("/reload-plugins Reload configuration") || frame.includes("No matching commands"),
+    (frame) => /\/reload-plugins\s+Reload configuration/.test(frame) || frame.includes("No matching commands"),
   )
-  expect(menu).toContain("/reload-plugins Reload configuration")
+  // The picker pads names into one column, so the gap before the title depends on the widest name listed.
+  expect(menu).toMatch(/\/reload-plugins\s+Reload configuration/)
   setup.mockInput.pressEnter()
   await setup.waitForFrame((frame) => frame.includes("Configuration reloaded"))
   expect(reloads).toEqual(["POST"])
