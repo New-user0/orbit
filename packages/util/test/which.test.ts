@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import fs from "fs/promises"
+import fsSync from "fs"
 import path from "path"
 import { which } from "@orbit/util/which"
 import os from "os"
@@ -41,6 +42,17 @@ function same(a: string | null, b: string) {
   }
 
   expect(a).toBe(b)
+}
+
+// The test's own reading of what an alias is, to find one without asking the code under test.
+function unfollowable(file: string) {
+  if (!fsSync.lstatSync(file).isSymbolicLink()) return false
+  try {
+    fsSync.statSync(file)
+    return false
+  } catch {
+    return true
+  }
 }
 
 // The folder Orbit starts in belongs to the repository it opened, so a lookup run from there must not depend on it.
@@ -205,6 +217,98 @@ describe("util.which", () => {
       same(inside(tmp.path, () => which("relhit", env(tmp.path))), decoy!)
       same(inside(tmp.path, () => which("relhit", env(`"${tmp.path}"`))), decoy!)
     })
+  })
+
+  // An app execution alias (winget, wt, the Store's python) is a reparse point in %LOCALAPPDATA%\Microsoft\WindowsApps
+  // that stat cannot follow (EACCES), so the npm package misses it, while where.exe and CreateProcess find it. Each row
+  // is skipped, with a line saying so, only where Windows has no alias for this user. Mutation: dropping the alias step,
+  // or reading EACCES as "not found", leaves `which` null in every row that expects the alias.
+  describe("an app execution alias", () => {
+    // A test runner may move LOCALAPPDATA into a home of its own, so the alias folder is found on PATH.
+    const windowsApps =
+      (process.env["PATH"] ?? "").split(path.delimiter).find((entry) => /[\\/]WindowsApps$/i.test(entry)) ?? ""
+    const aliases = () => {
+      if (process.platform !== "win32") return []
+      const names = windowsApps && fsSync.existsSync(windowsApps) ? fsSync.readdirSync(windowsApps) : []
+      // winget first: GitHub's Windows image has it, and it is the alias the regression was found with.
+      return names
+        .filter((name) => /\.exe$/i.test(name) && unfollowable(path.join(windowsApps, name)))
+        .sort((a, b) => Number(b.toLowerCase() === "winget.exe") - Number(a.toLowerCase() === "winget.exe"))
+    }
+    const first = () => {
+      const [name] = aliases()
+      if (name) return name
+      if (process.platform === "win32") console.log(`skipped: no app execution alias in a WindowsApps folder on PATH`)
+      return undefined
+    }
+
+    test("is found on PATH by its bare name and by its own name", () => {
+      const name = first()
+      if (!name) return
+
+      same(which(path.parse(name).name, env(windowsApps)), path.join(windowsApps, name))
+      same(which(name, env(windowsApps)), path.join(windowsApps, name))
+      // PATHEXT decides the extensions tried, as it does for a file, and with none set they are the package's own.
+      expect(which(path.parse(name).name, { PATH: windowsApps, PATHEXT: ".CMD" })).toBeNull()
+      const saved = process.env["PATHEXT"]
+      delete process.env["PATHEXT"]
+      try {
+        same(which(path.parse(name).name, { PATH: windowsApps }), path.join(windowsApps, name))
+      } finally {
+        process.env["PATHEXT"] = saved
+      }
+    })
+
+    test("is found behind an entry that does not hold it", async () => {
+      const name = first()
+      if (!name) return
+      await using tmp = await tmpdir()
+
+      same(
+        which(path.parse(name).name, env([tmp.path, windowsApps].join(path.delimiter))),
+        path.join(windowsApps, name),
+      )
+    })
+
+    test("is found through a link to it in a PATH entry, and never in the working folder", async () => {
+      const name = first()
+      if (!name) return
+      await using tmp = await tmpdir()
+      const here = path.join(tmp.path, "here")
+      const bin = path.join(tmp.path, "bin")
+      await fs.mkdir(here)
+      await fs.mkdir(bin)
+      // A link to an alias is what an alias looks like to lstat and stat, and it can be put in any folder.
+      fsSync.symlinkSync(path.join(windowsApps, name), path.join(bin, "orbit-alias.exe"), "file")
+      fsSync.symlinkSync(path.join(windowsApps, name), path.join(here, "orbit-alias.exe"), "file")
+
+      inside(here, () => {
+        same(which("orbit-alias", env(bin)), path.join(bin, "orbit-alias.exe"))
+        // The working folder is not on PATH, so its alias-like file is never found, whatever kind it is.
+        expect(which("orbit-alias", env(path.join(tmp.path, "empty")))).toBeNull()
+        expect(which("orbit-alias", env(""))).toBeNull()
+        expect(which("orbit-alias", env("."))).toBeNull()
+      })
+    })
+
+    // The alias step takes only a link that stat fails on with EACCES or EINVAL: a link to nothing (ENOENT) or to a
+    // folder (stat succeeds) is not a program.
+    for (const [kind, plant] of [
+      [
+        "a link to nothing",
+        (bin: string) => fsSync.symlinkSync(path.join(bin, "missing.exe"), path.join(bin, "orbit-link.exe"), "file"),
+      ],
+      ["a link to a folder", (bin: string) => fsSync.symlinkSync(bin, path.join(bin, "orbit-link.exe"), "junction")],
+    ] as const) {
+      test(`is not ${kind}`, async () => {
+        if (process.platform !== "win32") return
+        await using tmp = await tmpdir()
+        plant(tmp.path)
+
+        expect(fsSync.lstatSync(path.join(tmp.path, "orbit-link.exe")).isSymbolicLink()).toBe(true)
+        expect(which("orbit-link", env(tmp.path))).toBeNull()
+      })
+    }
   })
 
   test("checks a command that names a directory as given", async () => {

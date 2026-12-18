@@ -3,7 +3,7 @@ import { $ } from "bun"
 import fs from "fs/promises"
 import path from "path"
 import { and, eq, isNull } from "drizzle-orm"
-import { Context, Effect, Exit, Fiber, Layer, Queue, Scope, Stream } from "effect"
+import { Context, Effect, Exit, Fiber, Layer, Logger, Queue, Scope, Stream } from "effect"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
 import { LayerNode } from "@orbit/util/effect/layer-node"
 import { AbsolutePath } from "@orbit/core/schema"
@@ -953,6 +953,74 @@ describe("Worktree", () => {
       const third = yield* worktrees.create({ name: "three" })
       expect(third.directory).toBe(abs(path.join(input.root.path, "worktree", input.projectID.slice(0, 6), "three")))
     }),
+  )
+  // Class 4. A folder with no drive (`\x`), or no root after its drive (`C:x`), that a reload brings is left out with a
+  // warning, and new worktrees keep the folder an earlier document names. The config starts with no worktree folder, so
+  // only the reload can bring the warning. Mutation: the reload going back to `worktrees.reload()` alone, with no
+  // `warnDriveless`, in `config/plugin/worktree.ts` drops the warning.
+  ;(process.platform === "win32" ? it.live : it.live.skip)(
+    "warns of a worktree folder with no fixed place that a reload brings, and keeps the earlier folder",
+    () => {
+      const warnings: string[] = []
+      return Effect.gen(function* () {
+        const input = yield* setup()
+        const config = yield* Config.Test
+        const worktrees = yield* fixtureWorktree()
+        const bus = yield* Bus.Service
+        const reloaded = yield* Queue.unbounded<void>()
+        const strategies = yield* WorktreeStrategies.Service
+        yield* config.setEntries([])
+        yield* ConfigWorktreePlugin.Plugin.effect(
+          host({ event: { subscribe: () => bus.subscribe().pipe(Stream.filter(EventManifest.isServer)) } }),
+        ).pipe(
+          Effect.provideService(WorktreeStrategies.Service, {
+            ...strategies,
+            reload: () => worktrees.reload().pipe(Effect.tap(() => Queue.offer(reloaded, undefined))),
+          }),
+        )
+        expect(warnings).toEqual([])
+        const place = path.join(input.root.path, "copies")
+        const driveless = [place.slice(path.parse(place).root.length - 1), `${place.slice(0, 2)}copies`]
+        yield* config.setEntries([
+          new Document({
+            type: "document",
+            path: abs(path.join(input.root.path, "orbit.json")),
+            info: new Info({ worktree: { directory: "outer" } }),
+          }),
+          ...driveless.map(
+            (directory, index) =>
+              new Document({
+                type: "document",
+                path: abs(path.join(input.root.path, `nested-${index}`, "orbit.json")),
+                info: new Info({ worktree: { directory } }),
+              }),
+          ),
+        ])
+        yield* bus.publish(Event.Updated, {})
+        yield* Queue.take(reloaded)
+        const created = yield* worktrees.create({ name: "one" })
+        expect(created.directory).toBe(abs(path.join(input.root.path, "outer/one")))
+        expect(warnings.toSorted()).toEqual(
+          driveless
+            .map((directory) =>
+              JSON.stringify([
+                "worktree folder not used: its path names no drive, or no root after its drive; write it in full with the drive letter",
+                { path: directory },
+              ]),
+            )
+            .toSorted(),
+        )
+      }).pipe(
+        Effect.provide(
+          Logger.layer([
+            Logger.make((entry) => {
+              const text = JSON.stringify(entry.message)
+              if (text.includes("worktree folder not used")) warnings.push(text)
+            }),
+          ]),
+        ),
+      )
+    },
   )
   ;["relative", "absolute", "home"].forEach((mode) => {
     it.live(`resolves ${mode} global directory config from a linked checkout's subdirectory`, () =>

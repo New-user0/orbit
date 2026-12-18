@@ -13,6 +13,7 @@ import {
   type ChildProcessHandle,
 } from "effect/unstable/process/ChildProcessSpawner"
 import type NodeChildProcess from "node:child_process"
+import nodePath from "node:path"
 import { PassThrough } from "node:stream"
 import launch from "cross-spawn"
 import { CommandSummary } from "./command-summary.js"
@@ -21,6 +22,7 @@ import { filesystem, path } from "./effect/app-node-platform.js"
 import { Environment } from "./environment.js"
 import { ProcessTree } from "./process-tree.js"
 import { ProgramLookup } from "./program-lookup.js"
+import { which } from "./which.js"
 
 const toError = (err: unknown): Error => (err instanceof globalThis.Error ? err : new globalThis.Error(String(err)))
 
@@ -92,12 +94,27 @@ const toPlatformError = (
 // On Windows Bun throws, instead of emitting `error`, for a file that is not a program, so that failure is typed like the
 // others, and keeps no argument either.
 const start = (command: ChildProcess.StandardCommand, opts: NodeChildProcess.SpawnOptions) => {
+  const program = locate(command.command, opts)
+  if (program === null) return toPlatformError("spawn", missing(command.command), command)
   try {
-    return launch(command.command, command.args, opts)
+    return launch(program, command.args, opts)
   } catch (err) {
     return toPlatformError("spawn", toError(err), command)
   }
 }
+
+// cross-spawn finds a bare name with a lookup of its own, which on Windows tries the working folder before PATH whatever
+// NoDefaultCurrentDirectoryInExePath says, and then runs the interpreter that the found file's `#!` line names. The
+// folder can be a repository that is not trusted, so a bare name is found here on the child's PATH only (class 10), and
+// cross-spawn is given its path. A name that no PATH entry holds starts nothing. A shell parses its own command line.
+const locate = (program: string, opts: NodeChildProcess.SpawnOptions) => {
+  if (opts.shell || nodePath.basename(program) !== program) return program
+  return which(program, opts.env)
+}
+
+// The error that a missing program gives when it is started by its path.
+const missing = (program: string) =>
+  Object.assign(new Error(`spawn ${program} ENOENT`), { code: "ENOENT", syscall: `spawn ${program}` })
 
 export class KilledBySignal extends Error {
   readonly signal: NodeJS.Signals

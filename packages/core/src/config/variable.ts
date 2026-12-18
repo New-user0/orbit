@@ -5,6 +5,7 @@ import path from "path"
 import { Effect } from "effect"
 import { FSUtil } from "@orbit/util/fs-util"
 import { LinkShare } from "@orbit/util/link-share"
+import { plain } from "@orbit/util/plain"
 import { InvalidError } from "../v1/config/error.js"
 
 type ParseSource =
@@ -67,6 +68,14 @@ const substituteFiles = Effect.fnUntraced(function* (input: SubstituteInput, tex
 
     const filePath = token.slice("{file:".length, -1)
     const expandedPath = filePath.startsWith("~/") ? path.join(os.homedir(), filePath.slice(2)) : filePath
+    if (FSUtil.driveless(expandedPath)) {
+      return yield* Effect.fail(
+        new InvalidError({
+          path: configSource,
+          message: `bad file reference: ${plain(token)} names no drive, or no root after its drive; write its path in full with the drive letter`,
+        }),
+      )
+    }
     const resolvedPath = path.isAbsolute(expandedPath) ? expandedPath : path.resolve(configDir, expandedPath)
     if (input.within && !(yield* reachable(fs, input.within, filePath, resolvedPath))) {
       out += token

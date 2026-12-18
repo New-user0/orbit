@@ -9,12 +9,14 @@ import { isRecord } from "@orbit/ai/utils/record"
 import { Npm } from "@orbit/util/npm"
 import type { DeepMutable } from "./schema.js"
 import { importModule, resolveModule } from "@orbit/util/runtime-import"
+import { plain } from "@orbit/util/plain"
 import { Bus } from "./bus.js"
 import { Integration } from "./integration.js"
 import { State } from "./state.js"
 import { IntegrationConnection } from "./integration/connection.js"
 import { Credential } from "@orbit/schema/credential"
 import { Location } from "./location.js"
+import { FSUtil } from "@orbit/util/fs-util"
 import { freeze } from "immer"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
@@ -109,6 +111,14 @@ export const loadPackage = Effect.fn("Provider.loadPackage")(function* (input: s
   const builtin = builtins.get(specifier)
   if (builtin) return yield* importPackage(specifier, specifier, builtin)
   if (specifier.startsWith("file://")) return yield* importPackage(specifier, specifier)
+  // On Windows `\pkg\x.js` and `/pkg/x.js` name no drive and `C:pkg\x.js` no root after its drive, so the file they load
+  // would depend on where the process started (class 4). Only a path with a drive and a root, or a UNC path, loads.
+  if (FSUtil.driveless(specifier)) {
+    return yield* new LoadError({
+      package: specifier,
+      cause: new Error(`Provider package ${plain(specifier)} names no drive, or no root after its drive; write its path in full with the drive letter`),
+    })
+  }
   // A plain absolute file path loads as the file: URL it stands for. A relative one is refused: it would resolve against
   // this module's folder, not the one that wrote it.
   if (path.isAbsolute(specifier)) return yield* importPackage(specifier, pathToFileURL(specifier).href)

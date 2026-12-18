@@ -633,6 +633,65 @@ describe("system prompt keys", () => {
     }),
   )
 
+  // Class 4. On Windows `\p.md` and `/p.md` name no drive and `C:p.md` no root after its drive, so the file they name
+  // depends on where the process started. Each is named by a document in the folder that holds the file and worked from
+  // that folder, so that every spelling would read it, and each keeps the default prompt with a warning that names the
+  // value as written. The drive spelling
+  // is the control. Mutation: the `FSUtil.driveless` check in `replacementText` removed reads all four.
+  ;(process.platform === "win32" ? it.effect : it.effect.skip)(
+    "a system_prompt_file with no drive, or no root after its drive, is not read on Windows",
+    () =>
+      Effect.gen(function* () {
+        const { root } = yield* setup()
+        const dir = (yield* tmpdirScoped()).path
+        const file = path.join(dir, "p.md")
+        yield* Effect.promise(() => Bun.write(file, "PLANTED"))
+        const rooted = file.slice(path.parse(file).root.length - 1)
+        const spellings = {
+          back: rooted,
+          forward: rooted.replaceAll("\\", "/"),
+          relative: `${file.slice(0, 2)}p.md`,
+          drive: file,
+        }
+        const lines: unknown[] = []
+        const logger = Logger.make((entry) => {
+          if (String(entry.message).includes("system_prompt_file not used")) lines.push(entry.message)
+        })
+        const defaultText = `${base}\n\n${SessionSystemPrompt.renderGit(defaults)}`
+        const before = process.cwd()
+        process.chdir(dir)
+        const read = yield* Effect.forEach(Object.entries(spellings), ([spelling, value]) =>
+          templateRequest(
+            [
+              new Document({
+                type: "document",
+                path: AbsolutePath.make(path.join(dir, "orbit.json")),
+                info: decode({ system_prompt_file: value }),
+              }),
+            ],
+            { sessionID: root.id },
+          ).pipe(
+            Effect.map((text) => [spelling, text === defaultText ? "default" : text.slice(0, "PLANTED".length)] as const),
+          ),
+        ).pipe(
+          Effect.provide(Logger.layer([logger])),
+          Effect.ensuring(Effect.sync(() => process.chdir(before))),
+        )
+        expect(Object.fromEntries(read)).toEqual({
+          back: "default",
+          forward: "default",
+          relative: "default",
+          drive: "PLANTED",
+        })
+        expect(lines).toEqual(
+          [spellings.back, spellings.forward, spellings.relative].map((value) => [
+            "system_prompt_file not used",
+            { file: value, reason: "the path names no drive, or no root after its drive" },
+          ]),
+        )
+      }),
+  )
+
   it.effect("keeps the default for a missing or empty file, warns once per path, and follows the file", () =>
     Effect.gen(function* () {
       const { root } = yield* setup()

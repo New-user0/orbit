@@ -2800,6 +2800,27 @@ The reader list in the `ConfigTrust` header arrived only after the third round.
 
 - Config references go through `ConfigVariable.substitute` with `within`, which expands no `{env:}`, refuses
   `{file://host/share}` before the disk is touched, and checks the real path of a file.
+- On Windows a config path that names no drive (`\x` or `/x`, which `path.isAbsolute` accepts) is read against the
+  working folder's drive, and one that names a drive with no root after it (`C:x`, `C:`) is read from the process's
+  own folder on that drive, so the place either names depends on where the process starts. `FSUtil.driveless`
+  (`@orbit/util/fs-util`) is the one check for both spellings, shared by core and the CLI, and each config path that
+  loads, reads, watches or creates something meets it before it is resolved: a provider package (`Provider.loadPackage`
+  fails), a plugin (the supervisor lists it as failed, and the plugin source scan passes it on without reading or
+  watching it), a skill folder, a local reference and `worktree.directory` (left out with a warning each time the config
+  is read), `system_prompt_file` (not used, with a warning), and a `{file:}` value (`ConfigInvalidError`). The CLI
+  leaves such a `{file:}`, and an MCP `cwd` relative to a drive, as written for core rather than resolving it against
+  its own folder (`ConfigOverlay.build`). A string reference that starts with a single `\`, which would otherwise read
+  as a git repository, gets the reference warning too. A string reference that starts with a drive and a root is a
+  local path on Windows, as git reads it, never scp-style `host:path`, and loads like the `{ path }` form. Outside the
+  check, by their own rules: `memory.directory` requires a drive and a root; `additional_directories` and a core MCP
+  `cwd` are read from the Location's folder (`FSUtil.resolveNamed`, which refuses a drive-relative path to another
+  drive); a program path is used as given (class 10). Proof: `packages/core/test/driveless-path.test.ts`, a row per
+  surface and spelling worked from the planted folder, with the drive spelling as the control (and the device spelling
+  where the surface reads one); "a string reference with a drive letter is local on Windows, and one relative to its
+  drive is left out" (the same strings off Windows keep their old reading); "a system_prompt_file with no drive, or no
+  root after its drive, is not read on Windows" in `packages/core/test/plugin/prompt-config.test.ts`; "a {file:} or MCP
+  cwd with no fixed place is left as written for core" in `packages/cli/test/config-overlay.test.ts`; and "warns of a
+  reference that names no drive when a reload brings it" in `packages/core/test/config/reload.test.ts`.
 - A working directory (`additional_directories`) is compared by real path: `WorkingDirectories` follows each entry with
   `ProjectTrust.leads` after refusing a share or device spelling, and the allow `Permission` places for it decides a place
   only when every lead of the place is in the real folder (`Agent.heldFolders` in `decide.contained`). So a link inside
@@ -4213,7 +4234,28 @@ that held nothing but a file called `git` with `#!/usr/bin/env node` on its firs
 under Node, wherever the Git service asked git something while git was on no `PATH` (`Project.resolve`, Snapshot, the
 worktree listing). A `git.exe` beside it hides the file, because the first lookup finds the `.exe` and the spawn of the
 bare name then fails, which is why the decoys of the other kinds never showed it. The fallback is no longer a bare name.
-The same lookup serves every other bare name that is on no `PATH` (Known gaps).
+The same lookup served every other bare name that was on no `PATH`, until M6 closed it in the spawner.
+
+**In M6:** a probe of that lookup (`sweep-m6-a-spawn`, FU-M4-001) showed it was wider than a program missing from
+`PATH`: because cross-spawn tries the working folder first, a `whoami.cmd` with a `#!/usr/bin/env bun` line in the folder
+ran ahead of the `whoami.exe` that `PATH` holds. Every caller that passed a bare name reached it: `hg` (project
+resolution and the Mercurial provider), `az` (the Azure provider), the pager of `orb session list`, and the command head
+of a formatter, a language server, an MCP server and an integration that a config chose. The old decoy rows planted
+`.exe` files and `@echo off` batch files, which a `#!` line never reaches. The spawner now finds every bare name with
+`which` on the child's `PATH` before cross-spawn sees it, and a name found on no `PATH` fails as missing. `which` also
+finds a Windows app execution alias in a `PATH` entry (`winget`, `wt`, the Store's `python` in
+`%LOCALAPPDATA%\Microsoft\WindowsApps`), a link that stat cannot follow and that the npm package passes over, so a bare
+name the base started still starts; it is still found on `PATH` only, never in the working folder
+(`packages/util/test/which.test.ts`, and the alias row of `packages/core/test/effect/cross-spawn-spawner.test.ts`). The
+status line off Windows starts `/bin/sh` by its path, since a bare `sh` was looked up on a `PATH` that may hold a
+relative entry.
+The review of that unit found three more starts by a bare name outside the spawner. The shell of a flow `check` was a
+bare `sh`, or a bare `cmd` on Windows, that Bun started in the run's folder, which in a folder that is not trusted is the
+clone, and that `cmd.exe` had no variable of its own, so it looked for the head of the command in the folder too. And
+the npm launcher `orb.cjs` asked a bare `ldd` (Linux) or `sysctl` (x64 macOS) which build to start, in the folder `orb`
+was typed in, before any trust decision. The flow runner now starts `/bin/sh`, or the `cmd.exe` of the system folder
+with the variable, by its path, and the launcher finds `ldd` and `sysctl` on the absolute entries of `PATH` only and
+starts the one it found by its path.
 
 **Ask early:** when the single binary was first compiled (M0), and when `orb trust --standalone` and `serve --stdio`
 first started the server inside the repository, audit what the process resolves from its start folder before any trust
@@ -4417,6 +4459,11 @@ kind in turn.
   - Not in this rule: what a program prints (the stderr that an error's message carries) is its output, not its
     arguments, and an error shown to the person who ran the command (a custom command's span, the shell tool's "Unable
     to execute command") still names the command.
+- Off Windows a bare name is looked up on `PATH` as it is, relative and empty entries included, by Bun's spawn and by
+  Node's alike, and such an entry resolves against the working folder. Outside the spawner, start a shell by its path
+  (`/bin/sh` for the terminal UI's status line and a flow `check`, the `cmd.exe` of `ProgramLookup.systemFolder()` on
+  Windows) and find any other program with `which`. The npm launcher `orb.cjs` ships alone, so it has its own `onPath`,
+  which reads the absolute entries of `PATH` only, for the `ldd` and `sysctl` it asks.
 - Never hand a bare name to `exec`, `execSync`, a `shell` option or `cmd /c` outside the spawner: each one starts a
   `cmd.exe`, and only the spawner makes sure that the program gets the variable whatever environment it is handed. Give
   a system tool its full path. Stopping a process on Windows runs the `taskkill.exe` of `%SystemRoot%\System32` with
@@ -4431,9 +4478,11 @@ kind in turn.
   `env: ProgramLookup.environment(undefined)` or goes through the spawner.
 - One member of the class stays partly open: a child that is handed a `PATH` with a relative entry still searches it (see
   Known gaps). The terminal UI's external editor used to rest on `ProgramLookup.install()` alone and now has a test of its
-  own (Known gaps, "The external editor"). Another is open for a bare name that is on no `PATH`: cross-spawn resolves it in the working folder, with and without an
-  extension, and starts the interpreter that the `#!` line of the file it finds names (Known gaps). Known gaps lists each
-  with its task. A change must not widen one.
+  own (Known gaps, "The external editor"). Known gaps lists each with its task. A change must not widen one.
+- The spawner finds a bare name (no separator, not absolute) with `which` on the child's `PATH` (its `env`, else
+  `process.env`) and hands cross-spawn the path it found; a name that `which` does not find fails with `PlatformError`
+  `NotFound` and starts nothing, so cross-spawn's own lookup, which tries the working folder first, never runs. A command
+  run with the `shell` option is the shell's to parse.
 - Do not hand the spawner a bare name that `which` could not find. `gitExecutable` does not: on Windows a git that is on
   no `PATH` becomes a path that is not there, and the call fails as it fails for a git that is not installed.
 - When a dependency or a dynamic import changes, look in the unminified bundle for what the build check does not
@@ -4489,9 +4538,26 @@ kind in turn.
   `.exe` files (`cross-spawn-spawner.test.ts`, `project.test.ts`, `mcp.test.ts`, the CLI's `program-lookup.test.ts`) and
   `.bat` files (`cross-spawn-spawner.test.ts`, `project.test.ts`), and the lookup tests plant `.cmd` and `.exe` files and
   check which file is returned (`packages/util/test/which.test.ts`, `git-executable.test.ts`, `ripgrep-binary.test.ts`).
-- Mutation: go back to the npm package's own lookup in `which`, take `ProgramLookup.install()` out of an entry or the
-  spawner, take the variable out of the spawner's child environment, or run `taskkill` by name through `exec` again, and
-  watch the tests fail on Windows.
+- Plant each kind of `decoyKinds` (`packages/core/test/fixture/decoy.ts`: `exe`, `bat`, `cmd`, a `.cmd` with a `#!`
+  line and an extensionless file with one) alone, once with the real program on `PATH` and once with it on none, and
+  drive the door a person uses: `GET /api/vcs` for `hg`, `GET /api/model` for `az`, a Write tool call for a formatter, an
+  LSP tool call for a language server, `GET /api/mcp`, the command connect route of an integration
+  (`packages/server/test/program-decoys.test.ts`), and `orb session list` with stdout on a terminal for the pager
+  (`packages/cli/test/session-list-pager.test.ts`). Each door has an oracle row with no decoy. The spawner's own table is
+  "a program started by a bare name" in `packages/core/test/effect/cross-spawn-spawner.test.ts`, with a by-path control for
+  each kind. The formatter and language server rows also run with `exe: false`, so the `.bat` and `.cmd` decoys stand
+  alone and the path through `cmd.exe` is the one tested.
+- For a start outside the spawner, plant the program on a relative `PATH` entry in the folder off Windows, and a decoy
+  in the folder on Windows, and drive the real start in a process of its own, because a spawn reads the `PATH` and the
+  variable that its process started with: the status line (`packages/tui/test/util/status-line-run.test.ts`, "the status
+  line starts /bin/sh"), a flow `check` run by `run` (`packages/flow/test/runner-check-shell.test.ts`: `/bin/sh` off
+  Windows, the system folder's `cmd.exe` on Windows, and a command whose head only the folder holds, with and without an
+  `.exe` decoy) and the npm launcher under Node (`packages/cli/test/launcher-program-path.test.ts`: `ldd` on Linux,
+  `sysctl` on x64 macOS, with a program on an absolute entry after the relative one as the control).
+- Mutation: go back to the npm package's own lookup in `which`, hand cross-spawn the bare name again, take
+  `ProgramLookup.install()` out of an entry or the spawner, take the variable out of the spawner's child environment, or run `taskkill` by name through `exec` again, and
+  watch the tests fail on Windows. Start the flow `check` shell by its bare name or drop its `env`, or let the
+  launcher's `onPath` take a relative entry, and watch the rows above fail on their platform.
 - The build fails if a replacement matched nothing (`packages/cli/test/compile-autoload.test.ts`,
   `packages/cli/test/compile-runtime-requires.test.ts`, `packages/core/test/provider-compiled.test.ts`).
 
@@ -4968,14 +5034,6 @@ The program-wide register of every follow-up, these gaps included, with each one
 - **A typed refusal that a public error flattens.** `ConfigCommandPlugin.UntrustedError` reaches a client only as what
   `Command.execute` makes of every failure, because a Protocol change was declined as out of scope (#15). A client
   cannot tell a trust refusal from any other failure of a command.
-- **A bare name that is on no `PATH`.** On Windows cross-spawn resolves a bare name itself, in the working folder of the
-  child first, with the extensions of `PATHEXT` and then with none, and starts the interpreter that the `#!` line of a file
-  it finds names. `NoDefaultCurrentDirectoryInExePath` does not reach that lookup. `gitExecutable` no longer hands it a
-  bare name (class 10; the control row of `test/util/git-executable.test.ts` shows cross-spawn running such a file),
-  but `hg` does (only for a trusted folder, since `Project.resolve` and the Mercurial provider start none otherwise) and
-  so does `az` (the token command of the Azure provider, started in the folder that the server runs in). The fix is in the
-  spawner: find the program with `which` and fail for a name that is not found. It changes what a relative `PATH` entry
-  of a child does, which is the owner's question above. Register row FU-M4-001, task `sweep`.
 - **`@orbit/client` starts a bare `orb` on Windows.** With no `options.command` the client starts `["orb", "serve",
 "--service"]` through `node:child_process`, so a host on Windows whose working folder holds an `orb.exe` can start that
   one. The client may depend only on Schema and Protocol, so it cannot use `which`. Documented, not enforced

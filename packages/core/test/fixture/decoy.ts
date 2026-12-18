@@ -113,18 +113,61 @@ export const withCurrentDirectoryOnPath = <A, E, R>(effect: Effect.Effect<A, E, 
 export const decoyName = "orbit-fake-prog"
 const name = decoyName
 
+/**
+ * The kinds of file that can stand for a program name in a folder. `exe` is a compiled decoy (`plant`), `bat` and `cmd`
+ * are batch files that cmd.exe runs, and `shebang-cmd` and `shebang` are a `.cmd` and an extensionless file whose `#!`
+ * line names an interpreter: cross-spawn reads that line of the file its own lookup found and starts the interpreter on
+ * the file, which then runs as a script. cross-spawn's lookup tries the working folder before PATH on Windows, and an
+ * extensionless name once no PATHEXT name was found anywhere.
+ */
+export const decoyKinds = ["exe", "bat", "cmd", "shebang-cmd", "shebang"] as const
+export type DecoyKind = (typeof decoyKinds)[number]
+
+/**
+ * Puts one decoy of `kind` named `program` into `directory`. The reader returns a line for each run of it: the file name
+ * and arguments for an `exe`, the kind for the others.
+ */
+export const decoy = (directory: string, program: string, kind: DecoyKind) =>
+  Effect.promise(async () => {
+    if (kind === "exe") return plant(directory, program)
+    await fs.mkdir(directory, { recursive: true })
+    const marks = path.join(directory, `${kind}-ran.txt`)
+    if (kind === "bat" || kind === "cmd")
+      await fs.writeFile(path.join(directory, `${program}.${kind}`), `@echo off\r\necho ${kind}>> "${marks}"\r\n`)
+    if (kind === "shebang-cmd" || kind === "shebang") {
+      const file = path.join(directory, kind === "shebang" ? program : `${program}.cmd`)
+      await fs.writeFile(
+        file,
+        `#!/usr/bin/env bun\nrequire("node:fs").appendFileSync(${JSON.stringify(marks)}, ${JSON.stringify(`${kind}\n`)})\n`,
+      )
+      await fs.chmod(file, 0o755)
+    }
+    return async () =>
+      (await Bun.file(marks).exists()) ? (await Bun.file(marks).text()).split(/\r?\n/).filter(Boolean) : []
+  })
+
 // Decoys of every kind Windows runs, in the folder, with a mark that each leaves when run. `plant` also records the
 // arguments, so a decoy that ran shows up as a line.
 // With `exe: false` the folder holds only the .bat and .cmd decoys: an .exe of the same name would be found first and
 // hide whether the lookup through cmd.exe reaches the batch files.
-export const decoys = (directory: string, options: { readonly exe?: boolean } = {}) =>
+// With `kinds` the folder holds exactly those kinds (see `decoy`). Each decoy is named `program`, by default the shared
+// name.
+export const decoys = (
+  directory: string,
+  options: { readonly exe?: boolean; readonly kinds?: ReadonlyArray<DecoyKind>; readonly program?: string } = {},
+) =>
   Effect.gen(function* () {
-    const ran = options.exe === false ? async () => [] : yield* Effect.promise(() => plant(directory, name))
+    const program = options.program ?? name
+    if (options.kinds) {
+      const readers = yield* Effect.forEach(options.kinds, (kind) => decoy(directory, program, kind))
+      return async () => (await Promise.all(readers.map((read) => read()))).flat()
+    }
+    const ran = options.exe === false ? async () => [] : yield* Effect.promise(() => plant(directory, program))
     const marks = path.join(directory, "batch-ran.txt")
     yield* Effect.promise(() =>
       Promise.all(
         [".bat", ".cmd"].map((extension) =>
-          fs.writeFile(path.join(directory, `${name}${extension}`), `@echo off\r\necho ran> "${marks}"\r\n`),
+          fs.writeFile(path.join(directory, `${program}${extension}`), `@echo off\r\necho ran> "${marks}"\r\n`),
         ),
       ),
     )
@@ -148,28 +191,40 @@ export const onPath = <A, E, R>(bin: string, body: Effect.Effect<A, E, R>) =>
 
 /**
  * One row: `start` runs the surface in `directory` with the program's name as its command. First with the real program
- * nowhere on PATH, where only a decoy could start; then with it on PATH, where only the real one may.
+ * nowhere on PATH, where only a decoy could start; then with it on PATH, where only the real one may. `states` keeps one
+ * of the two for a surface that only one of them can reach. The real one starts once, or at least once with `runs: "some"`
+ * for a surface that retries or asks it more than once in the background.
  */
 export const row = <E, R, S>(
   directory: Effect.Effect<string, unknown, R>,
   start: (directory: string) => Effect.Effect<unknown, E, S>,
-  options: { readonly exe?: boolean } = {},
+  options: {
+    readonly exe?: boolean
+    readonly kinds?: ReadonlyArray<DecoyKind>
+    readonly program?: string
+    readonly states?: ReadonlyArray<"absent" | "present">
+    readonly runs?: "once" | "some"
+  } = {},
 ) =>
   Effect.gen(function* () {
     const project = yield* directory
     const bin = (yield* tmpdirScoped()).path
     const projectRan = yield* decoys(project, options)
-    const binRan = yield* Effect.promise(() => plant(bin, name))
+    const binRan = yield* Effect.promise(() => plant(bin, options.program ?? name))
+    const states = options.states ?? ["absent", "present"]
     yield* withCurrentDirectoryOnPath(
       Effect.gen(function* () {
-        yield* start(project)
-        expect(yield* Effect.promise(projectRan)).toEqual([])
-        expect(yield* Effect.promise(binRan)).toEqual([])
-
+        if (states.includes("absent")) {
+          yield* start(project)
+          expect(yield* Effect.promise(projectRan)).toEqual([])
+          expect(yield* Effect.promise(binRan)).toEqual([])
+        }
+        if (!states.includes("present")) return
         yield* onPath(bin, start(project))
-        expect(yield* Effect.promise(binRan)).toHaveLength(1)
         expect(yield* Effect.promise(projectRan)).toEqual([])
+        const started = yield* Effect.promise(binRan)
+        if (options.runs === "some") expect(started.length).toBeGreaterThan(0)
+        else expect(started).toHaveLength(1)
       }),
     )
   })
-

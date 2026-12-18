@@ -93,6 +93,7 @@ export const Plugin = define({
 
     const sources = () => {
       const result: Source[] = []
+      const driveless: string[] = []
       const add = (source: Source) => {
         if (result.some((item) => Skill.Source.equals(item, source))) return
         result.push(source)
@@ -109,6 +110,11 @@ export const Plugin = define({
           continue
         }
         const expanded = item.startsWith("~/") ? path.join(global.home, item.slice(2)) : item
+        // A path with no drive, or no root after its drive, names another folder wherever the process starts (class 4).
+        if (FSUtil.driveless(expanded)) {
+          driveless.push(item)
+          continue
+        }
         add(
           Skill.DirectorySource.make({
             type: "directory",
@@ -116,7 +122,7 @@ export const Plugin = define({
           }),
         )
       }
-      return result
+      return { sources: result, driveless }
     }
 
     const load = Effect.fn("ConfigSkillPlugin.load")(function* (source: Source) {
@@ -177,14 +183,19 @@ export const Plugin = define({
         yield* FiberMap.clear(watches)
         const skills = new Map<Skill.ID, Skill.Info>()
         const current = sources()
-        for (const source of current) {
+        for (const item of current.driveless) {
+          yield* Effect.logWarning("skill folder not read: its path names no drive, or no root after its drive; write it in full with the drive letter", {
+            path: item,
+          })
+        }
+        for (const source of current.sources) {
           for (const skill of yield* load(source)) skills.set(skill.id, skill)
         }
         loaded.skills = Array.from(skills.values())
         if (file) {
           yield* Effect.logInfo("skills rescanned", {
             file,
-            sources: current.map(Skill.Source.key),
+            sources: current.sources.map(Skill.Source.key),
             skills: loaded.skills.map((skill) => skill.id),
           })
         }

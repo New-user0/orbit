@@ -2,11 +2,12 @@ import { describe, expect } from "bun:test"
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
-import { Deferred, Effect, Exit, Fiber, PlatformError, Stream } from "effect"
+import { Cause, Deferred, Effect, Exit, Fiber, PlatformError, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process"
 import { CrossSpawnSpawner } from "@orbit/util/cross-spawn-spawner"
 import { LayerNode } from "@orbit/util/effect/layer-node"
-import { plant, withCurrentDirectoryOnPath } from "../fixture/decoy"
+import { which } from "@orbit/util/which"
+import { decoy, decoyKinds, plant, withCurrentDirectoryOnPath } from "../fixture/decoy"
 import { removeTree } from "../fixture/remove-tree"
 import { testEffect } from "../lib/effect"
 import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
@@ -59,7 +60,8 @@ describe("cross-spawn spawner", () => {
           svc.string(ChildProcess.make(process.execPath, ["-e", 'process.stdout.write("ok")'])),
         )
         expect(out).toBe("ok")
-      }), CORE_STALL_LIMIT,
+      }),
+      CORE_STALL_LIMIT,
     )
 
     fx.effect(
@@ -145,7 +147,9 @@ describe("cross-spawn spawner", () => {
           )
           const entries = JSON.parse(yield* decodeByteStream(handle.stdout)) as Array<[string, string]>
           expect(entries.filter(([key]) => /^path$/i.test(key))).toHaveLength(1)
-          expect(entries.filter(([key]) => /^nodefault/i.test(key))).toEqual([["NoDefaultCurrentDirectoryInExePath", "1"]])
+          expect(entries.filter(([key]) => /^nodefault/i.test(key))).toEqual([
+            ["NoDefaultCurrentDirectoryInExePath", "1"],
+          ])
         }),
       )
 
@@ -537,9 +541,10 @@ describe("cross-spawn spawner", () => {
             fs.writeFile(path.join(tmp.path, "planted.bat"), `@echo off\r\necho ran> "${marker}"\r\n`),
           )
 
+          // `planted` is on no PATH, so it fails to start as missing; that error is pinned by the rows of bare names below.
           yield* withCurrentDirectoryOnPath(
             ChildProcessSpawner.ChildProcessSpawner.use((svc) =>
-              svc.exitCode(ChildProcess.make(command, args, { cwd: tmp.path, extendEnv: true })),
+              Effect.exit(svc.exitCode(ChildProcess.make(command, args, { cwd: tmp.path, extendEnv: true }))),
             ),
           )
 
@@ -724,6 +729,242 @@ describe("cross-spawn spawner", () => {
 
         expect(yield* Effect.promise(() => Bun.file(marker).exists())).toBe(false)
         expect(yield* handle.isRunning).toBe(false)
+      }),
+    )
+  })
+
+  describe("a program started by a bare name", () => {
+    // Class 10 (FU-M4-001). cross-spawn finds a bare name with its own lookup, which on Windows tries the working folder
+    // before PATH whatever NoDefaultCurrentDirectoryInExePath says, and then reads the `#!` line of the file it found: a
+    // `.cmd` or an extensionless file of the folder ran as a script of the interpreter it names. Each kind of decoy is
+    // planted alone, named like a program that is on PATH (`whoami` on Windows, `env` elsewhere) and like one that is on
+    // no PATH. Off Windows only the extensionless kind can stand for a program.
+    const onPathProgram = process.platform === "win32" ? "whoami" : "env"
+    const kinds = process.platform === "win32" ? decoyKinds : (["shebang"] as const)
+    const folder = Effect.acquireRelease(
+      Effect.promise(() => tmpdir()),
+      (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]()),
+    ).pipe(Effect.map((tmp) => tmp.path))
+    for (const kind of kinds) {
+      fx.effect(
+        `a bare name starts the program on PATH, never a file of that name in the working folder (${kind})`,
+        Effect.gen(function* () {
+          const directory = yield* folder
+          const ran = yield* decoy(directory, onPathProgram, kind)
+          // The program of PATH, by its path, is what the bare name must start.
+          const expected = yield* ChildProcessSpawner.ChildProcessSpawner.use((svc) =>
+            svc.string(ChildProcess.make(which(onPathProgram) ?? onPathProgram, [], { stdin: "ignore" })),
+          )
+
+          const out = yield* withCurrentDirectoryOnPath(
+            ChildProcessSpawner.ChildProcessSpawner.use((svc) =>
+              svc.string(ChildProcess.make(onPathProgram, [], { cwd: directory, extendEnv: true, stdin: "ignore" })),
+            ),
+          )
+
+          expect(yield* Effect.promise(ran)).toEqual([])
+          // The control: the program of PATH ran and wrote what it writes when it is started by its path.
+          if (process.platform === "win32") expect(out.trim()).toBe(expected.trim())
+          else expect(out).toContain("PATH=")
+        }),
+        // An .exe decoy is compiled, which takes longer on a slow disk.
+        CORE_STALL_LIMIT,
+      )
+
+      fx.effect(
+        `a bare name on no PATH fails as missing and starts nothing (${kind})`,
+        Effect.gen(function* () {
+          const directory = yield* folder
+          const ran = yield* decoy(directory, "orbit-absent-prog", kind)
+
+          const result = yield* withCurrentDirectoryOnPath(
+            ChildProcessSpawner.ChildProcessSpawner.use((svc) =>
+              Effect.exit(
+                svc.exitCode(
+                  ChildProcess.make("orbit-absent-prog", [], { cwd: directory, extendEnv: true, stdin: "ignore" }),
+                ),
+              ),
+            ),
+          )
+
+          expect(yield* Effect.promise(ran)).toEqual([])
+          expect(Exit.isSuccess(result) ? { exitCode: result.value } : Cause.squash(result.cause)).toMatchObject({
+            reason: { _tag: "NotFound" },
+          })
+        }),
+        CORE_STALL_LIMIT,
+      )
+
+      // Without this, the rows above would pass with a decoy that cannot run.
+      fx.effect(
+        `starts a ${kind} decoy that it is given the path of (control)`,
+        Effect.gen(function* () {
+          const directory = yield* folder
+          const ran = yield* decoy(directory, "orbit-absent-prog", kind)
+          const file = path.join(
+            directory,
+            kind === "exe"
+              ? "orbit-absent-prog.exe"
+              : kind === "shebang"
+                ? "orbit-absent-prog"
+                : `orbit-absent-prog.${kind === "bat" ? "bat" : "cmd"}`,
+          )
+
+          yield* withCurrentDirectoryOnPath(
+            ChildProcessSpawner.ChildProcessSpawner.use((svc) =>
+              svc.exitCode(ChildProcess.make(file, [], { cwd: directory, extendEnv: true, stdin: "ignore" })),
+            ),
+          )
+
+          expect(yield* Effect.promise(ran)).toHaveLength(1)
+        }),
+        CORE_STALL_LIMIT,
+      )
+    }
+
+    // The lookup reads the PATH that the child is given, which a caller can set apart from this process's own.
+    fx.effect(
+      "a bare name is found on the PATH that the child is given",
+      Effect.gen(function* () {
+        const bin = yield* folder
+        const name = "orbit-child-path-prog"
+        const ran = yield* decoy(bin, name, process.platform === "win32" ? "exe" : "shebang")
+
+        yield* ChildProcessSpawner.ChildProcessSpawner.use((svc) =>
+          svc.exitCode(
+            ChildProcess.make(name, [], {
+              env: { PATH: `${bin}${path.delimiter}${process.env.PATH}` },
+              extendEnv: true,
+              stdin: "ignore",
+            }),
+          ),
+        )
+
+        expect(yield* Effect.promise(ran)).toHaveLength(1)
+      }),
+      CORE_STALL_LIMIT,
+    )
+
+    // A relative or empty entry of the child's PATH names the folder the child starts in, which can be a repository that
+    // is not trusted. Off Windows the spawn looked a bare name up on PATH as it is, so a program of that name in such an
+    // entry ran, and on Windows cross-spawn's own lookup read the entry the same way. Each row puts the entry first on the
+    // child's PATH and a decoy where it resolves: the program of PATH runs, and a name that only the folder holds fails as
+    // missing. Mutation: handing cross-spawn the bare name again runs the decoy.
+    for (const [entry, place] of [
+      ["bin", "bin"],
+      ["", "."],
+    ] as const) {
+      const kind = process.platform === "win32" ? "cmd" : "shebang"
+      const env = { PATH: `${entry}${path.delimiter}${process.env.PATH}` }
+
+      fx.effect(
+        `a bare name never starts a program of ${entry ? "a relative" : "an empty"} PATH entry (program on PATH)`,
+        Effect.gen(function* () {
+          const directory = yield* folder
+          const ran = yield* decoy(path.join(directory, place), onPathProgram, kind)
+          const expected = yield* ChildProcessSpawner.ChildProcessSpawner.use((svc) =>
+            svc.string(ChildProcess.make(which(onPathProgram) ?? onPathProgram, [], { stdin: "ignore" })),
+          )
+
+          const out = yield* withCurrentDirectoryOnPath(
+            ChildProcessSpawner.ChildProcessSpawner.use((svc) =>
+              svc.string(
+                ChildProcess.make(onPathProgram, [], { cwd: directory, env, extendEnv: true, stdin: "ignore" }),
+              ),
+            ),
+          )
+
+          expect(yield* Effect.promise(ran)).toEqual([])
+          if (process.platform === "win32") expect(out.trim()).toBe(expected.trim())
+          else expect(out).toContain("PATH=")
+        }),
+        CORE_STALL_LIMIT,
+      )
+
+      fx.effect(
+        `a bare name that only ${entry ? "a relative" : "an empty"} PATH entry holds fails as missing and starts nothing`,
+        Effect.gen(function* () {
+          const directory = yield* folder
+          const ran = yield* decoy(path.join(directory, place), "orbit-absent-prog", kind)
+
+          const result = yield* withCurrentDirectoryOnPath(
+            ChildProcessSpawner.ChildProcessSpawner.use((svc) =>
+              Effect.exit(
+                svc.exitCode(
+                  ChildProcess.make("orbit-absent-prog", [], { cwd: directory, env, extendEnv: true, stdin: "ignore" }),
+                ),
+              ),
+            ),
+          )
+
+          expect(yield* Effect.promise(ran)).toEqual([])
+          expect(Exit.isSuccess(result) ? { exitCode: result.value } : Cause.squash(result.cause)).toMatchObject({
+            reason: { _tag: "NotFound" },
+          })
+        }),
+        CORE_STALL_LIMIT,
+      )
+    }
+
+    // An app execution alias on PATH (winget, wt, the Store's python, all in %LOCALAPPDATA%\Microsoft\WindowsApps) is a
+    // link that stat cannot follow, so the PATH lookup passed over it and a bare `winget` failed as missing, where the
+    // base and where.exe start it. The row runs the alias by its bare name, on this process's PATH and on a PATH that
+    // holds only the alias folder. It is skipped, with a line saying so, only where Windows has no winget alias.
+    // Mutation: dropping the alias step of `which` fails both spawns with NotFound.
+    fx.effect(
+      "a bare name starts an app execution alias on PATH",
+      Effect.gen(function* () {
+        if (process.platform !== "win32") return
+        // The test runner moves LOCALAPPDATA into its own home, so the alias folder is found on PATH.
+        const folders = (process.env.PATH ?? "")
+          .split(path.delimiter)
+          .filter((entry) => /[\\/]WindowsApps$/i.test(entry))
+        const links = yield* Effect.promise(() =>
+          Promise.all(folders.map((folder) => fs.lstat(path.join(folder, "winget.exe")).catch(() => undefined))),
+        )
+        const windowsApps = folders.find((_, index) => links[index]?.isSymbolicLink())
+        if (!windowsApps) {
+          console.log(`skipped: no winget app execution alias in a WindowsApps folder on PATH (${folders.join(", ")})`)
+          return
+        }
+
+        const version = (env?: Record<string, string>) =>
+          ChildProcessSpawner.ChildProcessSpawner.use((svc) =>
+            svc.string(ChildProcess.make("winget", ["--version"], { env, extendEnv: true, stdin: "ignore" })),
+          )
+        const onPath = yield* withCurrentDirectoryOnPath(version())
+        const onlyAliases = yield* version({ PATH: windowsApps })
+
+        expect(onPath.trim()).toMatch(/^v\d+\.\d+/)
+        expect(onlyAliases.trim()).toBe(onPath.trim())
+      }),
+      CORE_STALL_LIMIT,
+    )
+
+    // The pager of `orb session list` on Windows is a bare `cmd` with `/c more`, started in the folder `orb` was typed in.
+    // It only starts when the output is a terminal, which a test process does not have, so this row starts the same
+    // command through the spawner: a `cmd.cmd` with a `#!` line in the folder ran ahead of the cmd.exe of PATH.
+    fx.effect(
+      "a bare cmd, as the pager of orb session list starts it, never runs a cmd.cmd of the working folder",
+      Effect.gen(function* () {
+        if (process.platform !== "win32") return
+        const directory = yield* folder
+        const ran = yield* decoy(directory, "cmd", "shebang-cmd")
+
+        const code = yield* withCurrentDirectoryOnPath(
+          ChildProcessSpawner.ChildProcessSpawner.use((svc) =>
+            svc.exitCode(
+              ChildProcess.make("cmd", ["/c", "more"], {
+                cwd: directory,
+                stdin: Stream.make(new TextEncoder().encode("page\n")),
+                stdout: "ignore",
+              }),
+            ),
+          ),
+        )
+
+        expect(yield* Effect.promise(ran)).toEqual([])
+        expect(code).toBe(ChildProcessSpawner.ExitCode(0))
       }),
     )
   })

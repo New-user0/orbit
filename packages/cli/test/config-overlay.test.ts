@@ -804,6 +804,74 @@ test.each([
   }
 })
 
+// Class 4. On Windows `\\p.md` and `/p.md` name no drive and `C:p.md` no root after its drive: anchored here, the
+// drive-relative one would become a file in this process's own folder on that drive, which core would then read. Each
+// is left as written for core to refuse (a `{file:}`) or to read from the Location's folder (an MCP `cwd`). A relative
+// value is the control. Off Windows the same strings are relative or absolute paths and keep their old reading.
+// Mutation: the `FSUtil.driveless` clause dropped from `anchorFiles` anchors the drive-relative `{file:}` rows, and from
+// `anchor` the drive-relative `cwd`.
+test.each([
+  ["--agents", "agents"],
+  ["--mcp-config", "mcpConfig"],
+  ["--settings", "settings"],
+])("%s: a {file:} or MCP cwd with no fixed place is left as written for core", async (_, key) => {
+  const where = path.join(root, `driveless-${key}`)
+  const windows = process.platform === "win32"
+  const drive = windows ? where.slice(0, 2) : "C:"
+  const tokens = {
+    back: "{file:\\p.md}",
+    forward: "{file:/p.md}",
+    relative: `{file:${drive}p.md}`,
+    lower: `{file:${drive.toLowerCase()}p.md}`,
+    env: "{file:{env:FX_DRIVE}p.md}",
+    control: "{file:./p.md}",
+  }
+  const cwds = { "cwd-relative": server({ cwd: `${drive}work` }), "cwd-control": server({ cwd: "work" }) }
+  const run = () => {
+    if (key === "agents")
+      return built({
+        agents: JSON.stringify(
+          Object.fromEntries(Object.entries(tokens).map(([name, token]) => [name, { system: token }])),
+        ),
+        cwd: where,
+      })
+    const servers = { s: server({ environment: tokens }), ...cwds }
+    if (key === "mcpConfig") return built({ mcpConfig: [JSON.stringify({ servers })], cwd: where })
+    return built({ settings: [JSON.stringify({ mcp: { servers: { s: servers.s } } })], cwd: where })
+  }
+  const before = process.env.FX_DRIVE
+  process.env.FX_DRIVE = drive
+  try {
+    const parsed = await run()
+    const seen = Object.fromEntries(
+      Object.keys(tokens).map((name) => [
+        name,
+        key === "agents" ? parsed.agents[name].system : parsed.mcp.servers.s.environment[name],
+      ]),
+    )
+    const slashed = (name: string) => `{file:${path.join(where, name).replaceAll("\\", "/")}}`
+    if (windows) expect(seen).toEqual({ ...tokens, control: slashed("p.md") })
+    // Off Windows a backslash is a character of a file name, and the anchoring reads it in the document's JSON text,
+    // where it is escaped, so that row's reading is left to Windows.
+    if (!windows)
+      expect(Object.fromEntries(Object.entries(seen).filter(([name]) => name !== "back"))).toEqual({
+        forward: tokens.forward,
+        relative: slashed("C:p.md"),
+        lower: slashed("c:p.md"),
+        env: slashed("C:p.md"),
+        control: slashed("p.md"),
+      })
+    if (key === "mcpConfig")
+      expect([parsed.mcp.servers["cwd-relative"].cwd, parsed.mcp.servers["cwd-control"].cwd]).toEqual([
+        windows ? `${drive}work` : path.join(where, "C:work"),
+        path.join(where, "work"),
+      ])
+  } finally {
+    if (before === undefined) delete process.env.FX_DRIVE
+    else process.env.FX_DRIVE = before
+  }
+})
+
 test("consume: a path of the CLI's shape that is gone is refused, and one that cannot be read stops the run", async () => {
   await fs.mkdir(overlays, { recursive: true })
   const folder = await fs.mkdtemp(path.join(overlays, "overlay-"))

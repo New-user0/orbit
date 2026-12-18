@@ -60,7 +60,7 @@ export const layer = Layer.effect(
       operations: readonly Operation[],
     ) {
       for (const operation of operations) {
-        if (operation.type !== "add" || !path.isAbsolute(operation.target)) continue
+        if (operation.type !== "add" || !located(operation.target)) continue
         if (watched.has(operation.target)) continue
         // The config change feed already covers {plugin,plugins} directories.
         if (isPluginSource(entries, operation.target)) continue
@@ -168,7 +168,7 @@ const scan = Effect.fn("ConfigPluginSource.scan")(function* (
     )
   const resolved = yield* Effect.forEach(configured, (operation) =>
     Effect.gen(function* () {
-      if (operation.type === "remove" || !path.isAbsolute(operation.target)) return Option.some(operation)
+      if (operation.type === "remove" || !located(operation.target)) return Option.some(operation)
       if (yield* fs.isFile(operation.target)) {
         yield* Effect.logWarning("configured plugin path must be a directory", { target: operation.target })
         return Option.none<Operation>()
@@ -179,7 +179,7 @@ const scan = Effect.fn("ConfigPluginSource.scan")(function* (
   // Explicit config is applied last so it can remove auto-discovered packages.
   return yield* Effect.forEach([...discovered, ...resolved], (operation) =>
     Effect.gen(function* () {
-      if (operation.type === "remove" || !path.isAbsolute(operation.target)) return [operation]
+      if (operation.type === "remove" || !located(operation.target)) return [operation]
       if (!(yield* fs.existsSafe(operation.target))) return [operation]
       const entrypoints = yield* PluginSourceDirectory.entrypoints(fs, operation.target)
       if (!entrypoints) return []
@@ -215,6 +215,12 @@ const discoverHeld = Effect.fnUntraced(function* (fs: FSUtil.Interface, location
     ),
   )
 })
+
+// Whether a configured target is a folder on disk that the scan may read and watch. A path with no drive, or no root
+// after its drive, is passed on unread for the supervisor to report (class 4).
+function located(target: string) {
+  return path.isAbsolute(target) && !FSUtil.driveless(target)
+}
 
 function isPluginSource(entries: readonly Entry[], file: string) {
   return entries.some(

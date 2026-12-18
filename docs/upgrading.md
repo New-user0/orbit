@@ -1183,6 +1183,61 @@ Orbit finishes replacing the file or cleaning up before it stops. The next skill
 
 **What to do:** Keep a shared project config inside the project folder and use a symlink if another path needs to see updates.
 
+### A program started by name is found on PATH only
+
+A program that Orbit's process spawner starts by its name alone, such as `hg`, `az`, the pager of `orb session list`, or
+the first word of a formatter, language server, MCP server or integration command in your config, is now found on
+`PATH` only. A file of the same name in the working folder is never used, even on Windows, where the folder used to win
+over `PATH` when it held a `.cmd` or an extensionless file with a `#!` line. A program that is on no `PATH` now fails to
+start as missing. A relative `PATH` entry, or an empty one, is skipped. A program installed on Windows as an app
+execution alias in a `PATH` folder, such as `winget`, `wt` or the Microsoft Store's `python`, still starts by its name.
+
+The shells that run a status line command and a flow `check` command are started by their paths: off Windows `/bin/sh`
+rather than the first `sh` on `PATH`, and on Windows the `cmd.exe` of the system folder. On Windows that `cmd.exe` no
+longer runs a program of the run's folder that a `check` command names without a path: write `.\build.cmd` rather than
+`build.cmd`. The `orb` launcher that npm installs finds `ldd` (Linux) and `sysctl` (x64 macOS) on the absolute entries of
+`PATH` only.
+
+**Affects:** people whose formatter, language server, MCP server, integration or flow `check` command names a program
+that lives only in the project folder or in a relative `PATH` entry.
+
+**What to do:** Write the program's full path in the command, or put its folder on `PATH` as an absolute path.
+
+### A config path on Windows must name its drive and its root
+
+On Windows a config path that starts with a single `\` or `/`, such as `/pkg/provider.js` or the same path written with
+backslashes, used to load or read from the root of whatever drive the server was working on, and one that names a
+drive with no root after it, such as `C:pkg\provider.js` or `C:`, from the server's own folder on that drive. Each such
+path is now refused before anything is loaded or read, and the refusal names the path:
+
+- A `providers.<id>.package` path fails to load, with an error.
+- A `plugins` path is listed as a failed plugin, with the error `Plugin path ... names no drive, or no root after its
+  drive`. Its folder is no longer read or watched.
+- A `skills` folder is not read, with a warning.
+- A local reference under `references` is left out, with a warning each time the config is read, in the string form and
+  in the `{ "path": ... }` form. A string reference that starts with a single `\`, which was read as a git repository
+  and loaded nothing, now gets the same warning.
+- A `worktree.directory` is not used, with a warning each time the config is read: new worktrees go to the folder an
+  earlier config names, or to the default.
+- A `system_prompt_file` is not used, with a warning, and the default system prompt stays.
+- A `{file:}` value fails the whole config with a config error that names the token. The `--agents`, `--mcp-config` and
+  `--settings` flags leave such a value as written, so the same error names it, where they used to resolve a
+  `{file:C:x}` against the folder `orb` was started in on that drive. They also leave an MCP `cwd` such as `C:work` as
+  written, and the server reads it from the project's folder when the project is on that drive.
+
+A path with a drive letter and a root and, for a provider package, a `file://` URL load as before.
+
+A reference written as a string that starts with a drive letter, such as `"C:\\docs"` or `"c:/docs"`, is now a local
+folder on Windows, as git reads such a path, and loads like `{ "path": "C:\\docs" }`. It used to be read as a git
+repository, or left out with no warning. Other systems are unchanged.
+
+**Affects:** Windows users whose config names a provider package, a plugin, a skill folder, a local reference, a
+worktree folder, a system prompt file or a `{file:}` value by a path with no drive letter, or with a drive and no root
+after it; and Windows users who wrote a drive-letter string reference meaning a git repository.
+
+**What to do:** Write the path in full with its drive letter and root, for example `C:\pkg\provider.js` or `C:\docs`,
+and write a git repository reference as a URL.
+
 ## Clients
 
 Changes to the terminal UI, the `orb` command line, the client libraries and SDK, and the VS Code extension.

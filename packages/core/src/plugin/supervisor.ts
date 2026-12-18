@@ -18,6 +18,7 @@ import { Watcher } from "../filesystem/watcher.js"
 import { ManagedPolicy } from "../managed-policy.js"
 import { FSUtil } from "@orbit/util/fs-util"
 import { PluginRestriction } from "@orbit/plugin/restriction"
+import { plain } from "@orbit/util/plain"
 
 /** What the organization restricts, read when a generation is resolved. */
 interface Managed {
@@ -73,6 +74,20 @@ const resolve = Effect.fn("PluginSupervisor.resolve")(function* (
       operation.target.startsWith("orbit.")
     if (selectsPlugins) {
       matched.forEach((plugin) => enabled.add(plugin.id))
+      continue
+    }
+
+    // A path with no drive, or no root after its drive, names another plugin wherever the process starts (class 4). It is
+    // reported and never resolved, checked or imported.
+    if (FSUtil.driveless(operation.target)) {
+      failures.set(operation.target, {
+        source: pluginSource(operation.target),
+        state: {
+          status: "failed",
+          error: `Plugin path ${plain(operation.target)} names no drive, or no root after its drive; write it in full with the drive letter`,
+        },
+        features: { server: true },
+      })
       continue
     }
 
@@ -387,7 +402,7 @@ const nodeDeps = [
 ] as const
 
 function pluginSource(target: string): Plugin.Source {
-  if (path.isAbsolute(target)) return { type: "local", path: target }
+  if (path.isAbsolute(target) || FSUtil.driveless(target)) return { type: "local", path: target }
   return { type: "package", target }
 }
 

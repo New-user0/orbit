@@ -1,4 +1,5 @@
 import { chmod } from "node:fs/promises"
+import path from "node:path"
 import { Agent } from "@orbit/core/agent"
 import { describe, expect } from "bun:test"
 import { Effect, Schedule, Schema } from "effect"
@@ -123,11 +124,14 @@ const fakeAzureCli = Effect.fn(function* (respond: (args: readonly string[]) => 
   yield* Effect.promise(() => chmod(executable, 0o755))
   yield* setEnv({ PATH: `${directory}${windows ? ";" : ":"}${process.env.PATH}` })
   const commands: string[][] = []
+  // The program each command started, as the plugin named it.
+  const programs: string[] = []
   const fake = AppProcess.Service.of({
     ...processes,
     run: (command) => {
       if (command._tag !== "StandardCommand") return processes.run(command)
       commands.push([...command.args])
+      programs.push(command.command)
       const value = respond(command.args)
       if (value instanceof Error) return Effect.fail(new AppProcess.AppProcessError({ command: "az", cause: value }))
       return Effect.succeed({
@@ -142,6 +146,9 @@ const fakeAzureCli = Effect.fn(function* (respond: (args: readonly string[]) => 
   })
   return {
     commands,
+    programs,
+    // The stub as an absolute path, spelled as Windows spells a file name: without regard to case.
+    executable: windows ? path.resolve(executable).toLowerCase() : path.resolve(executable),
     provide: <A, E, R>(effect: Effect.Effect<A, E, R>) => effect.pipe(Effect.provideService(AppProcess.Service, fake)),
   }
 })
@@ -321,6 +328,11 @@ describe("AzurePlugin discovery", () => {
       expect(deployed.map((model) => [model.id, model.name])).toEqual([
         ["gpt-production", "GPT-5 Mini (gpt-production)"],
       ])
+      // Class 10 (FU-M4-001): the plugin starts the az that PATH holds by its path, never the bare name.
+      expect(cli.programs.length).toBeGreaterThan(0)
+      expect(
+        cli.programs.map((program) => (process.platform === "win32" ? program.toLowerCase() : program)),
+      ).toEqual(cli.programs.map(() => cli.executable))
     }),
   )
 
@@ -339,6 +351,28 @@ describe("AzurePlugin discovery", () => {
 
       yield* eventually(azureModelIDs, (ids) => ids.length === 1)
       expect(yield* azureModelIDs).toEqual(["gpt-5-mini"])
+    }),
+  )
+
+  // Class 10 (FU-M4-001): the plugin starts the az that `which` found on PATH, and with none found it starts no program
+  // at all, not the bare name.
+  it.live("starts no Azure CLI when az is on no PATH, and falls back to the resource's own list", () =>
+    Effect.gen(function* () {
+      const cli = yield* fakeAzureCli()
+      yield* setEnv({ PATH: "/nonexistent" })
+      const azure = yield* fakeAzure({
+        resource: (request) =>
+          request.authorization === "Bearer stored-token"
+            ? resourceList(listed("gpt-5-mini", "gpt-5-mini"))
+            : unauthorized(),
+      })
+      yield* seedCatalog
+      yield* connect(cliCredential())
+      yield* addPlugin(azure.endpoints).pipe(cli.provide)
+
+      yield* eventually(azureModelIDs, (ids) => ids.length === 1)
+      expect(yield* azureModelIDs).toEqual(["gpt-5-mini"])
+      expect(cli.commands).toEqual([])
     }),
   )
 

@@ -81,13 +81,16 @@ export function make(
         connection?: Effect.Success<ReturnType<typeof ctx.integration.connection.active>>
       } = {}
 
+      const az = which("az")
       const command = (args: string[]) =>
-        processes
-          .run(ChildProcess.make("az", args, { extendEnv: true, stdin: "ignore" }), { timeout: "10 seconds" })
-          .pipe(
-            Effect.flatMap(AppProcess.requireSuccess),
-            Effect.flatMap((result) => decodeJSON(result.stdout.toString("utf8"))),
-          )
+        az === null
+          ? Effect.fail(new Error("Azure CLI was not found on PATH"))
+          : processes
+              .run(ChildProcess.make(az, args, { extendEnv: true, stdin: "ignore" }), { timeout: "10 seconds" })
+              .pipe(
+                Effect.flatMap(AppProcess.requireSuccess),
+                Effect.flatMap((result) => decodeJSON(result.stdout.toString("utf8"))),
+              )
 
       const token = Effect.fn("AzurePlugin.token")(function* (scope: string) {
         const now = yield* Clock.currentTimeMillis
@@ -117,7 +120,7 @@ export function make(
           ),
         )
 
-      const available = Boolean(which("az"))
+      const available = az !== null
       const form = () =>
         iife(() => {
           if (resolveResourceName(configured) || typeof configured?.baseURL === "string") return

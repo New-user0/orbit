@@ -242,6 +242,9 @@ export const replacementText = Effect.fn("PromptConfigPlugin.replacementText")(f
   const relative = !path.isAbsolute(expanded)
   if (network(expanded) || network(file) || (relative && network(base)))
     return { text: undefined, file, failed: "network paths are not read" }
+  // A path with no drive, or no root after its drive, names another file wherever the process starts (class 4).
+  if (FSUtil.driveless(expanded))
+    return { text: undefined, file: value, failed: "the path names no drive, or no root after its drive" }
   if (yield* LinkShare.blocked(fs, file)) return { text: undefined, file, failed: "the path leads to a network share" }
   const text = yield* fs.readFileStringSafe(file).pipe(Effect.catch(() => Effect.succeed(undefined)))
   if (text === undefined) return { text: undefined, file, failed: "the file could not be read" }
