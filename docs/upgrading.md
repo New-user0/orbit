@@ -7619,7 +7619,8 @@ checkout), or the folder itself. Only the grant is recorded. The folder is liste
 and git runs there once you open it. A folder that is open reads its config again before the answer, as before, and
 every open folder reads its instruction files again, so the next message carries an import the grant opened. This
 covers the `/memory` question about an import's folder, `orb trust <folder>`, `orb trust --list`, and every client's
-trust question.
+trust question. A name that is not a folder on the disk, such as a session's folder that was removed, is still refused;
+the answer is now a 400 that names `location.directory`.
 
 **Affects:** people who ask about or trust folders they have not opened, through `/memory`, `orb trust` or a client of
 the API. The answers are the same; what changes is that the folder no longer appears in the Open dialog afterwards.

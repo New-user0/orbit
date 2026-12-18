@@ -4652,24 +4652,26 @@ already guarded elsewhere.
   folder goes through `ProjectTrust.decidedBy` (the project's canonical folder read from the files, `Project.canonical`,
   else the folder itself as `Project.resolve` names it before trust), which takes no `Project.Service`:
   `ProjectTrust.folder`, `SessionTrust.requireAt` (and the server's `requireTrustedAt`), and the two Location trust
-  routes, which carry no Location middleware. `ProjectTrust.outward` reads `Project.canonical` the same way. A grant or
-  revoke through `POST /api/location/trust` or `POST /api/trust/revoke` records only the grant, then brings the
-  Locations the server has started up to it before the answer (`settle` in `packages/server/src/handlers/location.ts`):
-  one whose own decision moved reads its config again and refreshes its plugins, and every one reads its instruction
-  files again, so the next request carries an import the grant opened. A Location that is still starting is not waited
-  for (`LocationServiceMap.started`): it reads the store as it starts, and its start can be waiting on a read the caller
-  holds. Proof: `packages/cli/test/trust-question.test.tsx`, one row per entry point (core `outward`, import discovery,
-  `folder`, `requireAt`; `GET` and `POST /api/location/trust`, `GET /api/trust`, `POST /api/trust/revoke`; the session,
-  import, shell, terminal, persistent terminal, file write and MCP routes given the folder; the TUI `/memory` question
-  answered no and yes; `orb trust <folder>` and `orb trust --list`; a linked worktree, named by its main checkout), each
-  asserting the Open list unchanged, no working-tree row or event naming the folder, no process started in it, and the
-  right answer; the I5 rows of `packages/server/test/session-instructions.test.ts` (the next prompt after the route's
-  grant carries the import), "the models listed right after a grant are those of the folder that was granted" and its
-  revoke rows in `packages/server/test/trust-grant-models.test.ts`, and "every session route answers the core gate's
-  refusal as the folder's 403: revoke while the gate's read is held" in `packages/server/test/trust-first.test.ts`.
-  Mutations: the question or the grant answered through a Location again, `folder`, `requireTrustedAt` or `decidedBy`
-  through `Project.resolve` or the folder's own name, `settle` without the instruction rescan or without the config
-  reload, or `started` listing a Location that is still starting, each fail their rows.
+  routes, which carry no Location middleware and refuse a name that is not a folder on the disk (400,
+  `location.directory`), as opening a Location there failed. `ProjectTrust.outward` reads `Project.canonical` the same
+  way. A grant or revoke through `POST /api/location/trust` or `POST /api/trust/revoke` records only the grant, then
+  brings the Locations the server has started up to it before the answer (`settle` in
+  `packages/server/src/handlers/location.ts`): one whose own decision moved reads its config again and refreshes its
+  plugins, and every one reads its instruction files again, so the next request carries an import the grant opened. A
+  Location that is still starting is not waited for (`LocationServiceMap.started`): it reads the store as it starts, and
+  its start can be waiting on a read the caller holds. Proof: `packages/cli/test/trust-question.test.tsx`, one row per
+  entry point (core `outward`, import discovery, `folder`, `requireAt`; `GET` and `POST /api/location/trust`, `GET
+  /api/trust`, `POST /api/trust/revoke`; the session, import, shell, terminal, persistent terminal, file write and MCP
+  routes given the folder; the TUI `/memory` question answered no and yes; `orb trust <folder>` and `orb trust --list`;
+  a linked worktree, named by its main checkout; a path that is not a folder), each asserting the Open list unchanged,
+  no working-tree row or event naming the folder, no process started in it, and the right answer; the I5 rows of
+  `packages/server/test/session-instructions.test.ts` (the next prompt after the route's grant carries the import), "the
+  models listed right after a grant are those of the folder that was granted" and its revoke rows in
+  `packages/server/test/trust-grant-models.test.ts`, and "every session route answers the core gate's refusal as the
+  folder's 403: revoke while the gate's read is held" in `packages/server/test/trust-first.test.ts`. Mutations: the
+  question or the grant answered through a Location again, `folder`, `requireTrustedAt` or `decidedBy` through
+  `Project.resolve` or the folder's own name, `settle` without the instruction rescan or without the config reload, or
+  `started` listing a Location that is still starting, each fail their rows.
 - Find the doors by searching for `loadWorkflow`, `loadSuite`, `import(`, `Bun.spawn` and `createRequire`, and put each
   one in the inventory.
 - Ask which process runs the code: the server, the CLI, the terminal UI or an extension host. The gate belongs in that
