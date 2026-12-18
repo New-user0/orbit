@@ -112,7 +112,7 @@ import { CommandPaletteDialog } from "./component/command-palette"
 import { COMMAND_PALETTE_COMMAND, Keymap, type KeymapCommand } from "./context/keymap"
 
 import { DialogVariant } from "./component/dialog-variant"
-import { destroyRenderer, terminalTitle } from "./util/renderer"
+import { destroyRenderer, guardRendererText, terminalTitle } from "./util/renderer"
 import { cliErrorMessage, errorFormat } from "./util/error"
 import { KeybindingsFile } from "./config/keybindings-file"
 import { AttentionProvider } from "./context/attention"
@@ -223,6 +223,11 @@ export type TuiInput = {
   log?: LogSink
   /** A test passes its own to see what is written and to supply what is read. */
   clipboard?: OwnedClipboardService
+  /**
+   * `false` draws without `guardRendererText`, for a test that pins one sink's own escaping: the guard writes the same
+   * characters out in its place, so with it on, dropping that escape would change nothing on the screen.
+   */
+  textGuard?: false
 }
 
 export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
@@ -291,6 +296,7 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
         )
       })
       renderer.setMaxListeners(15)
+      if (input.textGuard !== false) guardRendererText(renderer)
       const clipboard = yield* Effect.acquireRelease(
         Effect.sync(() => input.clipboard ?? createTuiClipboard(renderer)),
         (clipboard) =>
@@ -697,7 +703,7 @@ function App() {
         route.navigate({
           type: "session",
           sessionID: args.sessionID,
-          prompt: startupPrompt,
+          initialPrompt: startupPrompt,
         })
       }
       if (args.sessionID && args.fork) local.permission.modeState.fork(args.sessionID)
@@ -727,7 +733,7 @@ function App() {
         route.navigate({
           type: "session",
           sessionID: match,
-          prompt: local.permission.modeState.carried() ?? startupPrompt,
+          initialPrompt: local.permission.modeState.carried() ?? startupPrompt,
         })
       })
       .catch((error) => {
@@ -756,7 +762,7 @@ function App() {
       .then((result) => {
         const prompt = local.permission.modeState.carried() ?? startupPrompt
         local.permission.modeState.forked()
-        route.navigate({ type: "session", sessionID: result.id, prompt })
+        route.navigate({ type: "session", sessionID: result.id, initialPrompt: prompt })
       })
       .catch((error) => {
         local.permission.modeState.unfork()

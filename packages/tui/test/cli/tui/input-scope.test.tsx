@@ -370,3 +370,23 @@ test("permission rejection text keeps its draft and regains focus when its scope
     panes.app.renderer.destroy()
   }
 })
+
+// Ctrl+C in the rejection field empties it first, and only an empty field leaves the stage (permission.tsx app.exit).
+// Mutation: drop the putOwn call and the first press leaves the text there.
+test("ctrl+c in the permission rejection field clears its text before it leaves the stage", async () => {
+  await using tmp = await tmpdir()
+  const panes = await mountPanes(tmp.path, () => <PermissionPrompt request={request} />, "ses_parent")
+  try {
+    panes.setActive(true)
+    panes.app.mockInput.pressEscape()
+    await panes.app.waitForFrame((frame) => frame.includes("Reject permission"))
+    await panes.app.mockInput.typeText("choose another command")
+    await panes.app.waitFor(() => panes.app.renderer.currentFocusedEditor?.plainText === "choose another command")
+
+    panes.app.mockInput.pressKey("c", { ctrl: true })
+    await panes.app.waitFor(() => panes.app.renderer.currentFocusedEditor?.plainText === "")
+    expect(panes.app.captureCharFrame()).toContain("Reject permission")
+  } finally {
+    panes.app.renderer.destroy()
+  }
+})

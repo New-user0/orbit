@@ -9,6 +9,7 @@ import { useConnected } from "./use-connected"
 import { useData } from "../context/data"
 import { modelPreferenceKey } from "../model-preference"
 import { useLocation } from "../context/location"
+import { plain } from "@orbit/util/plain"
 
 export function DialogModel(props: { providerID?: string }) {
   const local = useLocal()
@@ -42,9 +43,9 @@ export function DialogModel(props: { providerID?: string }) {
           {
             key: item,
             value: { providerID: model.providerID, modelID: model.id },
-            title: model.name,
+            title: plain(model.name),
             releaseDate: model.time.released,
-            description: provider?.name ?? model.providerID,
+            description: plain(provider?.name ?? model.providerID),
             category,
             footer: free(model) ? "Free" : undefined,
             onSelect: () => {
@@ -75,7 +76,7 @@ export function DialogModel(props: { providerID?: string }) {
             value: { providerID: model.providerID, modelID: model.id },
             providerID: model.providerID,
             providerName: provider?.name ?? model.providerID,
-            title: model.name,
+            title: plain(model.name),
             releaseDate: model.time.released,
             description: favorite ? "(Favorite)" : undefined,
             category: connected() ? (provider?.name ?? model.providerID) : undefined,

@@ -36,6 +36,7 @@ import type { RunFooterTheme } from "./theme"
 import type { FormCancel, FormReply, MiniFormRequest } from "./types"
 import { bodyText } from "../util/renderer"
 import { stringWidth } from "../util/string-width"
+import { putOwn } from "../util/put"
 
 export function RunFormBody(props: {
   request: MiniFormRequest
@@ -121,7 +122,7 @@ export function RunFormBody(props: {
     if (!state().editing || !area || area.isDestroyed) return
     const value = formInput(state(), current())
     if (area.plainText !== value) {
-      area.setText(value)
+      putOwn(area, value)
       area.cursorOffset = value.length
     }
     queueMicrotask(() => {

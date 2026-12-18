@@ -93,6 +93,8 @@ async function start(input: {
       args: { sessionID },
       terminalHandoff: async () => ({ renderer: setup.renderer, mode: "dark", complete: () => {} }),
       log: () => {},
+      // The recap row's own escaping is what the class 9 row below pins, so the renderer's guard stays off.
+      textGuard: false,
     }).pipe(Effect.provide(Global.layerWith({ state: state.path })), Effect.provide(FileSystem.layerNoop({}))),
   )
   await setup.waitForFrame((frame) => frame.includes(input.ready ?? "Fix the build"))

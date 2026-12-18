@@ -526,6 +526,7 @@
         "@types/bun": "catalog:",
         "@types/cross-spawn": "catalog:",
         "@typescript/native-preview": "catalog:",
+        "typescript": "catalog:",
       },
     },
     "packages/util": {

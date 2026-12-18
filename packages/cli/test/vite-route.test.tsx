@@ -41,7 +41,7 @@ test("the dev route wrapper restores the current route without replaying its pro
           ? value
           : {
               ...value,
-              prompt: { text: "one-shot handoff", files: [], agents: [], pasted: [] },
+              initialPrompt: { text: "one-shot handoff", files: [], agents: [], pasted: [] },
             },
       )
       await app.waitFor(() => JSON.stringify(host.route) === JSON.stringify(value))

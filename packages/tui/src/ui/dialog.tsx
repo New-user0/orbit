@@ -8,6 +8,7 @@ import { useToast } from "./toast"
 import { useClipboard } from "../context/clipboard"
 import { useConfig } from "../config"
 import { copy, copyOnSelectRelease } from "../util/selection"
+import { putOwn } from "../util/put"
 
 export type DialogSize = "medium" | "large" | "xlarge"
 
@@ -142,8 +143,8 @@ function init() {
           }
           const editor = renderer.currentFocusedEditor
           if (editor?.plainText) {
-            if (editor instanceof InputRenderable) editor.value = ""
-            else editor.setText("")
+            if (editor instanceof InputRenderable) putOwn(editor, "", "value")
+            else putOwn(editor, "")
             return
           }
           const current = store.stack.at(-1)

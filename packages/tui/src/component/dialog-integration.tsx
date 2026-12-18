@@ -12,6 +12,7 @@ import type {
   LocationRef,
 } from "@orbit/client"
 import { openUrl } from "@orbit/util/open"
+import { plain } from "@orbit/util/plain"
 import { createEffect, createMemo, createSignal, onCleanup, onMount, Show } from "solid-js"
 import { useClipboard } from "../context/clipboard"
 import { useData } from "../context/data"
@@ -25,6 +26,7 @@ import { DialogSelect } from "../ui/dialog-select"
 import { Link } from "../ui/link"
 import { useToast } from "../ui/toast"
 import { errorMessage } from "../util/error"
+import { bodyText } from "../util/renderer"
 import { formLabel, formToggleMultiselect, formValidateValue, type FormAnswerField } from "../util/form"
 
 const INTEGRATION_PRIORITY: Record<string, number> = {
@@ -217,9 +219,9 @@ function manageConnections(
                 <DialogPrompt
                   title="Rename account"
                   placeholder="Account name"
-                  value={
-                    credentialConnections(current() ?? integration).find((item) => item.id === option.value)?.label
-                  }
+                  value={plain(
+                    credentialConnections(current() ?? integration).find((item) => item.id === option.value)?.label ?? "",
+                  )}
                   onConfirm={(value) => {
                     const label = value.trim()
                     if (!label) return
@@ -857,7 +859,8 @@ function textAnswer(
   dialog: ReturnType<typeof useDialog>,
   title: string,
   field: Extract<FormAnswerField, { type: "string" | "number" | "integer" }>,
-  initial = field.default === undefined ? undefined : String(field.default),
+  // A default is the integration's to choose (class 9), so the text box holds it written out.
+  initial = field.default === undefined ? undefined : bodyText(String(field.default)),
 ): Promise<FormValue | undefined | typeof CANCELLED> {
   return new Promise<FormValue | undefined | typeof CANCELLED>((resolve) => {
     dialog.replace(

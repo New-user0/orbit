@@ -1,4 +1,5 @@
 import { plain } from "@orbit/flow/plain"
+import { bodyText } from "../util/renderer"
 import { PluginContextProvider } from "@orbit/plugin/tui"
 import type { JSX } from "solid-js"
 import type { Context, Dialog, Page, SlotClaim, SlotMap, SlotPath, Toast } from "@orbit/plugin/tui/context"
@@ -194,7 +195,9 @@ export function createPluginContext(input: {
             host.route.navigate({ ...destination, id: "id" in destination ? destination.id : input.id })
             return
           }
-          host.route.navigate(destination)
+          // A plugin's route never puts text in the prompt: the plugin API has no such field, and what the prompt holds is
+          // the person's own text or text written out where it is put there (class 9).
+          host.route.navigate({ ...destination, initialPrompt: undefined })
         },
         current() {
           return host.route.data
@@ -346,7 +349,7 @@ export function createDialogApi(
               title={options.title}
               description={options.description ? () => <text>{options.description}</text> : undefined}
               placeholder={options.placeholder}
-              value={options.value}
+              value={options.value === undefined ? undefined : bodyText(options.value)}
               onConfirm={(value) => {
                 done(value)
                 api.clear()

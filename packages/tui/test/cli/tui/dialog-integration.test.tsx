@@ -140,6 +140,56 @@ test("renames the selected account through a prefilled prompt and reopens the ac
   }
 })
 
+// sweep-m6-a-tui-frames, round 6 (class 9): what an integration chose (a field's default, an account's label) is put in
+// the prompt dialog's text box written out, beside a plain control, and what is sent is what the box holds. Mutation: drop
+// the escape at textAnswer's `initial`, or at the rename prompt's `value`, and its hostile row fails.
+const chosen = "a\u001b]0;pwn\u0007b\u202ec\u200bd"
+const chosenWritten = "a\\x1b]0;pwn\\x07b\\u{202e}c\\u{200b}d"
+
+test.each([
+  [chosen, chosenWritten],
+  ["plaindefault", "plaindefault"],
+])("an authentication field's default %j is put in the text box written out and sent as drawn", async (value, shown) => {
+  const fixture = await renderIntegration(undefined, [{ type: "string", key: "server", title: "Console URL", default: value }])
+  try {
+    fixture.app.mockInput.pressEnter()
+    await fixture.app.waitFor(() => fixture.app.renderer.currentFocusedEditor instanceof TextareaRenderable)
+    const frame = await fixture.app.waitForFrame((frame) => frame.includes("Console URL") && frame.includes(shown.slice(0, 4)))
+    expect(fixture.app.renderer.currentFocusedEditor?.plainText).toBe(shown)
+    expect(frame.split("\n").join("")).not.toMatch(/\p{C}/u)
+    fixture.app.mockInput.pressEnter()
+    await fixture.app.waitForFrame((frame) => frame.includes("API key") && !frame.includes("Console URL"))
+    await fixture.app.mockInput.typeText("test-key")
+    fixture.app.mockInput.pressEnter()
+    await fixture.app.waitFor(() => fixture.requests.length === 1)
+    expect(fixture.requests[0]?.body).toEqual({ key: "test-key", answer: { server: shown } })
+  } finally {
+    fixture.app.renderer.destroy()
+  }
+})
+
+// The list orders accounts by label, so the hostile label starts as "Work" does and stays the third row.
+test.each([
+  [`W${chosen}`, `W${chosenWritten}`],
+  ["Work", "Work"],
+])("an account label %j is put in the rename prompt written out and saved as drawn", async (label, shown) => {
+  const fixture = await renderIntegration(undefined, undefined, label)
+  try {
+    fixture.app.mockInput.pressArrow("down")
+    fixture.app.mockInput.pressArrow("down")
+    fixture.app.mockInput.pressKey("r", { ctrl: true })
+    await fixture.app.waitFor(() => fixture.app.renderer.currentFocusedEditor instanceof TextareaRenderable)
+    const frame = await fixture.app.waitForFrame((frame) => frame.includes("Rename account"))
+    expect(fixture.app.renderer.currentFocusedEditor?.plainText).toBe(shown)
+    expect(frame.split("\n").join("")).not.toMatch(/\p{C}/u)
+    fixture.app.mockInput.pressEnter()
+    await fixture.app.waitFor(() => fixture.requests.length === 1)
+    expect(fixture.requests).toEqual([{ method: "PATCH", path: "/api/credential/cred_work", body: { label: shown } }])
+  } finally {
+    fixture.app.renderer.destroy()
+  }
+})
+
 test("requires delete confirmation and preserves the account manager when another credential remains", async () => {
   const fixture = await renderIntegration()
 
@@ -247,7 +297,7 @@ test("uses the active location for integration data without scoping credential r
   }
 })
 
-async function renderIntegration(activeLocation?: LocationRef, form?: FormFields) {
+async function renderIntegration(activeLocation?: LocationRef, form?: FormFields, work = "Work") {
   const events = createEventStream()
   const requests: Array<{ method: string; path: string; body?: unknown }> = []
   const locations: LocationRef[] = []
@@ -255,7 +305,7 @@ async function renderIntegration(activeLocation?: LocationRef, form?: FormFields
   const reads = { integration: 0, model: 0, provider: 0 }
   let accounts = [
     { type: "credential" as const, method: "key" as const, id: "cred_personal", label: "Personal" },
-    { type: "credential" as const, method: "key" as const, id: "cred_work", label: "Work" },
+    { type: "credential" as const, method: "key" as const, id: "cred_work", label: work },
   ]
 
   const calls = createFetch(async (url, request) => {
@@ -383,7 +433,7 @@ async function renderIntegration(activeLocation?: LocationRef, form?: FormFields
 
   app.renderer.start()
   await app.waitForFrame(
-    (frame) => frame.includes("Add account") && frame.includes("Personal") && frame.includes("Work"),
+    (frame) => frame.includes("Add account") && frame.includes("Personal") && frame.includes(work === "Work" ? "Work" : "pwn"),
   )
   await app.waitFor(() => app.renderer.currentFocusedEditor instanceof InputRenderable)
 

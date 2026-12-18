@@ -35,6 +35,7 @@ import {
 } from "../../util/form"
 import { bodyText } from "../../util/renderer"
 import type { FormAnswerField } from "../../util/form"
+import { putOwn } from "../../util/put"
 
 export const FORM_MODE = "form"
 
@@ -356,7 +357,7 @@ export function FormPrompt(props: { form: FormWithLocation }) {
     if (!active()) return
     const value = stripAnsiSequences(decodePasteBytes(event.bytes)).replace(/\r\n?/g, "\n")
     if (store.editing && renderer.currentFocusedEditor === textarea) {
-      textarea.insertText(value)
+      putOwn(textarea, value, "insert")
       event.preventDefault()
       return
     }
@@ -371,7 +372,7 @@ export function FormPrompt(props: { form: FormWithLocation }) {
         if (!active() || content?.mime !== "text/plain") return
         const value = stripAnsiSequences(content.data).replace(/\r\n?/g, "\n")
         if (store.editing || textual()) {
-          textarea?.insertText(value)
+          if (textarea) putOwn(textarea, value, "insert")
           return
         }
         pasteCustom(value)
@@ -572,7 +573,7 @@ export function FormPrompt(props: { form: FormWithLocation }) {
             setStore("editing", false)
             return
           }
-          textarea?.setText("")
+          if (textarea) putOwn(textarea, "")
         },
       },
       {
@@ -1044,7 +1045,7 @@ export function FormPrompt(props: { form: FormWithLocation }) {
                               val.traits = { status: "ANSWER" }
                               queueMicrotask(() => {
                                 if (val.isDestroyed) return
-                                val.setText(input())
+                                putOwn(val, input())
                                 val.gotoLineEnd()
                                 setInputTarget(val)
                               })

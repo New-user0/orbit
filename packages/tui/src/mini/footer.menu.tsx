@@ -111,7 +111,7 @@ export function RunFooterMenu(props: {
         }
 
         category = item.category
-        if (!props.compact) all.push({ type: "header", label: item.category })
+        if (!props.compact) all.push({ type: "header", label: plain(item.category) })
       }
 
       all.push({ type: "item", item, index })
@@ -227,11 +227,12 @@ export function RunFooterMenu(props: {
             active() ? props.theme().actionFocusedBg : props.background ? props.theme().shade : transparent
           const footer = () => {
             if (!row.item.footer) return
+            const text = plain(row.item.footer)
             const title = stringWidth(plain(row.item.display))
             const primary = row.item.footerTone && !(row.item.current && row.item.footerTone === "selection")
-            return (primary ? Math.min(row.item.icon ? 4 : 8, title) : title) + 1 + stringWidth(row.item.footer) <=
+            return (primary ? Math.min(row.item.icon ? 4 : 8, title) : title) + 1 + stringWidth(text) <=
               available()
-              ? row.item.footer
+              ? text
               : undefined
           }
           const description = () => {

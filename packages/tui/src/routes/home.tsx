@@ -62,9 +62,9 @@ export function Home() {
   })
 
   const bind = (r: PromptRef | undefined) => {
-    if (r && !route.prompt && !startup) {
+    if (r && !route.initialPrompt && !startup) {
       startup = args.takeHomePrompt()
-      if (startup) r.set({ text: startup, files: [], agents: [], pasted: [] })
+      if (startup) r.replacePrompt({ text: startup, files: [], agents: [], pasted: [] })
     }
     setRef(r)
     promptRef.set(r)
@@ -72,9 +72,9 @@ export function Home() {
 
   createEffect(() => {
     const composer = ref()
-    const prompt = route.prompt
+    const prompt = route.initialPrompt
     if (!composer || prompt?.text === undefined) return
-    untrack(() => composer.set(prompt))
+    untrack(() => composer.replacePrompt(prompt))
   })
 
   // Wait for everything submit needs before auto-submitting --prompt, the folder's trust and the bypass warning among it;
