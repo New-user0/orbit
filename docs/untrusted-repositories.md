@@ -2793,8 +2793,9 @@ The reader list in the `ConfigTrust` header arrived only after the third round.
   (`Provider.loadPackage` fails), a plugin (the supervisor lists it as failed), a skill folder and a local reference
   (left out with a warning each time the config is read), and a `{file:}` value (`ConfigInvalidError`). A local
   reference that names a drive with no root after it (`C:docs`) is read against the config's folder, or that drive's own
-  working folder, and is left out with the same warning. A string reference that starts with a drive letter is a local
-  path on Windows, as git reads it, never scp-style `host:path`, and loads like the `{ path }` form. Proof:
+  working folder, and is left out with the same warning, as is a string reference that starts with a single `\`, which
+  would otherwise read as a git repository. A string reference that starts with a drive letter is a local path on
+  Windows, as git reads it, never scp-style `host:path`, and loads like the `{ path }` form. Proof:
   `packages/core/test/driveless-path.test.ts`, a row per surface and spelling worked from the planted folder's drive,
   with the drive spelling as the control (and the device spelling where the surface reads one); "a string reference with
   a drive letter is local on Windows, and one relative to its drive is left out" (the same strings off Windows keep their

@@ -73,10 +73,11 @@ const warnDriveless = (entries: readonly Entry[]) =>
     { discard: true },
   )
 
-// The path of a local reference that names no drive or no root after its drive, if it is one.
+// The path of a reference that names no drive or no root after its drive, if it is one. A string is checked whether or
+// not it reads as local: `\docs` reads as a git repository, yet on Windows git takes it for a path on that drive too. A
+// repository object names no path.
 function driveless(entry: ConfigReference.Entry) {
-  if (!local(entry)) return undefined
-  const value = typeof entry === "string" ? entry : entry.path
+  const value = typeof entry === "string" ? entry : "path" in entry ? entry.path : ""
   return ConfigVariable.driveless(value) || (process.platform === "win32" && /^[A-Za-z]:(?![\\/])/.test(value))
     ? value
     : undefined

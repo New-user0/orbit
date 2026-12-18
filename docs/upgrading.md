@@ -1214,7 +1214,8 @@ refused before anything is loaded or read, and the refusal names the path:
 - A local reference under `references` is left out, with a warning each time the config is read. A reference that names
   a drive with no root after it, such as `C:docs`, is left out with the same warning, in the string form and in the
   `{ "path": ... }` form: it was read against the config's folder, or against that drive's own working folder when the
-  config was on another drive.
+  config was on another drive. A string reference that starts with a single `\`, which was read as a git repository
+  and loaded nothing, now gets the same warning.
 - A `{file:}` value fails the whole config with a config error that names the token.
 
 A path with a drive letter and, for a provider package, a `file://` URL load as before.

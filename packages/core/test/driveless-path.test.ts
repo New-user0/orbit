@@ -260,6 +260,12 @@ describe.skipIf(process.platform !== "win32")("a rooted config path with no driv
             }
           }),
         )
+        // The string form of `\x`, in a folder of its own so that only it can bring its warning. A string without a
+        // drive letter, `.`, `/` or `~` in front reads as a git repository, so this one was dropped with no warning.
+        const stringBack = spellings(path.join(directory.path, "references", "string-back")).back
+        yield* Effect.promise(() =>
+          fs.mkdir(path.join(directory.path, "references", "string-back"), { recursive: true }),
+        )
         yield* Effect.promise(() =>
           Bun.write(
             path.join(project, ".orbit", "orbit.json"),
@@ -267,11 +273,12 @@ describe.skipIf(process.platform !== "win32")("a rooted config path with no driv
               // The plugin source scan and the skill scan read no device path, so only references have a device control.
               plugins: [...places.filter((place) => place.spelling !== "device").map((place) => place.plugin), hostile],
               skills: places.filter((place) => place.spelling !== "device").map((place) => place.skills),
-              // The object form of each spelling, and the string form of `/x`. The string form of a drive path is
-              // pinned in the row below.
+              // The object form of each spelling, and the string forms of `/x` and `\x`. The string form of a drive
+              // path is pinned in the row below.
               references: Object.fromEntries([
                 ...places.map((place) => [`ref-${place.spelling}`, { path: place.reference }]),
                 ["ref-string", places.find((place) => place.spelling === "forward")!.reference],
+                ["ref-string-back", stringBack],
               ]),
             }),
           ),
@@ -338,6 +345,7 @@ describe.skipIf(process.platform !== "win32")("a rooted config path with no driv
           expect(warnings.some((line) => line.includes(JSON.stringify(place.skills).slice(1, -1)))).toBe(true)
           expect(warnings.some((line) => line.includes(JSON.stringify(place.reference).slice(1, -1)))).toBe(true)
         }
+        expect(warnings.some((line) => line.includes(JSON.stringify(stringBack).slice(1, -1)))).toBe(true)
       }),
     { timeout: CORE_STALL_LIMIT },
   )
