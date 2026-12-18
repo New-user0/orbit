@@ -514,6 +514,26 @@ describe("ProjectTrust.escapes", () => {
   )
 })
 
+// `decidedBy` answers a folder whose files do not settle its project (a `.git` that git stops at and that holds no layout)
+// with the folder as the disk has it, its real path, as `Project.resolve` names it before it is trusted. Mutation: the
+// folder as it was spelled (`?? directory`) fails this row.
+describe("ProjectTrust.decidedBy", () => {
+  it.live("answers a folder whose files do not settle its project by its real path, not as it was spelled", () =>
+    Effect.gen(function* () {
+      const root = (yield* tmpdirScoped()).path
+      // A junction on Windows, which needs no elevation; a folder link elsewhere.
+      yield* Effect.promise(async () => {
+        await fs.mkdir(path.join(root, "broken"))
+        await fs.writeFile(path.join(root, "broken", ".git"), "not a pointer\n")
+        await fs.symlink(path.join(root, "broken"), path.join(root, "via"), "junction")
+      })
+      const files = yield* FSUtil.Service
+      const real = yield* Effect.promise(() => fs.realpath(path.join(root, "broken")))
+      expect(yield* ProjectTrust.decidedBy(files, AbsolutePath.make(path.join(root, "via")))).toBe(AbsolutePath.make(real))
+    }).pipe(Effect.provide(LayerNode.compile(FSUtil.node))),
+  )
+})
+
 // What the plugins that read agents, commands, skills and output styles ask: a repository's config directory holds
 // files, and a link among them must not carry a file of the user's into the prompt.
 describe("ProjectTrust.supplies", () => {
