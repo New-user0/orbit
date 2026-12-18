@@ -925,8 +925,8 @@ function liveConfig(
   ])
 }
 
-// The reference names the row's folder, drive included, as a `path` entry: a rooted path with no drive is left out on
-// Windows, and a string that starts with a drive letter is not read as a local path.
+// The reference names the row's folder, drive included: a rooted path with no drive is left out on Windows. The string
+// form is a local path on every platform, as it starts with `/` or, on Windows, with a drive letter.
 function config(name: string, folder: string) {
   return new Document({
     type: "document",
@@ -935,7 +935,7 @@ function config(name: string, folder: string) {
       agents: { [name]: { description: `${title(name)} agent`, mode: "subagent" } },
       commands: { [name]: { template: `${title(name)} command`, description: `${title(name)} command` } },
       skills: [path.join(folder, `${name}-source`)],
-      references: { [name]: { path: path.join(folder, "references", name) } },
+      references: { [name]: path.join(folder, "references", name) },
       providers: { [name]: { models: { chat: { name: `${title(name)} model` } } } },
     }),
   })

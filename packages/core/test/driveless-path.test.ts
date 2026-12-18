@@ -14,6 +14,7 @@ import { Plugin } from "@orbit/core/plugin"
 import { SdkPlugins } from "@orbit/core/plugin/sdk"
 import { Provider } from "@orbit/core/provider"
 import { Reference } from "@orbit/core/reference"
+import { RepositoryCache } from "@orbit/core/repository-cache"
 import { AbsolutePath } from "@orbit/core/schema"
 import { Skill } from "@orbit/core/skill"
 import { FSUtil } from "@orbit/util/fs-util"
@@ -55,6 +56,11 @@ describe("ConfigVariable.driveless", () => {
   })
 })
 
+// A row that reads a reference as git clones nothing: the clone fails, and the reference is listed all the same.
+const cache = RepositoryCache.node.replace(
+  Layer.succeed(RepositoryCache.Service, { ensure: () => Effect.die("no clone in this test") }),
+)
+
 // The locations the plugin rows boot: the real config, plugin, skill and reference plugins, with a test watcher.
 const instances = Layer.effect(
   LocationServiceMap.Service,
@@ -66,6 +72,7 @@ const instances = Layer.effect(
     const bindings: LayerNode.Replacements = [
       Global.node.replace(tempGlobalLayer),
       offlineModels,
+      cache,
       Watcher.node.replace(Layer.succeed(Watcher.Service, watcher)),
       LocationServiceMap.node.replace(Layer.succeed(LocationServiceMap.Service, map)),
       Instance.node.replace(
@@ -79,7 +86,7 @@ const instances = Layer.effect(
 const it = testEffect(
   AppNodeBuilder.build(
     LayerNode.group([Database.node, Bus.node, SdkPlugins.node, LocationServiceMap.node, FSUtil.node]),
-    [Global.node.replace(tempGlobalLayer), offlineModels, LocationServiceMap.node.replace(instances)],
+    [Global.node.replace(tempGlobalLayer), offlineModels, cache, LocationServiceMap.node.replace(instances)],
   ).pipe(Layer.provideMerge(Watcher.testLayer)),
 )
 
@@ -260,8 +267,8 @@ describe.skipIf(process.platform !== "win32")("a rooted config path with no driv
               // The plugin source scan and the skill scan read no device path, so only references have a device control.
               plugins: [...places.filter((place) => place.spelling !== "device").map((place) => place.plugin), hostile],
               skills: places.filter((place) => place.spelling !== "device").map((place) => place.skills),
-              // The object form, as a string reference is local only when it starts with `.`, `/` or `~`; the string
-              // `/x` is the one rooted spelling that form takes.
+              // The object form of each spelling, and the string form of `/x`. The string form of a drive path is
+              // pinned in the row below.
               references: Object.fromEntries([
                 ...places.map((place) => [`ref-${place.spelling}`, { path: place.reference }]),
                 ["ref-string", places.find((place) => place.spelling === "forward")!.reference],
@@ -335,3 +342,95 @@ describe.skipIf(process.platform !== "win32")("a rooted config path with no driv
     { timeout: CORE_STALL_LIMIT },
   )
 })
+
+// Class 4, the coordinator's decision of 18 Dec. On Windows a string reference that starts with a drive letter is a local
+// path, as git reads it, and loads like the object form `{ path }`. A drive with no root after it (`C:docs`) is read
+// against the config's folder, or that drive's own working folder when the config is on another drive, so it is left out
+// with the warning a rooted path with no drive gets, in the string and the object form. Off Windows the same strings are
+// read as before: `c:/docs` and `C:docs` as git repositories, `C:\docs` as nothing, and the object forms as paths in the
+// config's folder. Mutations: the drive-letter clause dropped from `local()` reads the Windows
+// strings as git (`ref-back` left out, `ref-forward` and `ref-relative` git); the drive-relative check dropped loads
+// `ref-relative` and `ref-relative-object`.
+it.live(
+  "a string reference with a drive letter is local on Windows, and one relative to its drive is left out",
+  () =>
+    Effect.gen(function* () {
+      const directory = yield* tmpdirScoped()
+      const project = path.join(directory.path, "project")
+      const docs = path.join(directory.path, "docs")
+      yield* Effect.promise(() => fs.mkdir(docs, { recursive: true }))
+      const windows = process.platform === "win32"
+      const strings = windows
+        ? {
+            back: docs,
+            forward: `${docs[0].toLowerCase()}${docs.slice(1).replaceAll("\\", "/")}`,
+            relative: `${docs.slice(0, 2)}docs`,
+          }
+        : { back: "C:\\docs", forward: "c:/docs", relative: "C:docs" }
+      yield* Effect.promise(() =>
+        Bun.write(
+          path.join(project, ".orbit", "orbit.json"),
+          JSON.stringify({
+            references: {
+              "ref-back": strings.back,
+              "ref-forward": strings.forward,
+              "ref-relative": strings.relative,
+              "ref-object": { path: strings.back },
+              "ref-relative-object": { path: strings.relative },
+            },
+          }),
+        ),
+      )
+      const warnings: string[] = []
+      const locations = yield* LocationServiceMap.Service
+      const listed = yield* Effect.gen(function* () {
+        const plugins = yield* Plugin.Service
+        yield* plugins.awaitActivation
+        const references = yield* Reference.Service
+        return (yield* references.list())
+          .map((item) =>
+            item.source.type === "local"
+              ? { name: item.name, local: String(item.path) }
+              : { name: item.name, git: item.source.repository },
+          )
+          .toSorted((a, b) => a.name.localeCompare(b.name))
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(locations.get(Location.Ref.make({ directory: AbsolutePath.make(project) }))),
+        Effect.provide(
+          Logger.layer([
+            Logger.make((entry) => {
+              const text = JSON.stringify(entry.message)
+              if (text.includes("reference not added")) warnings.push(text)
+            }),
+          ]),
+        ),
+      )
+
+      if (windows) {
+        expect(listed).toEqual([
+          { name: "ref-back", local: docs },
+          { name: "ref-forward", local: strings.forward },
+          { name: "ref-object", local: docs },
+        ])
+        expect(warnings.length).toBeGreaterThan(0)
+        expect(new Set(warnings)).toEqual(
+          new Set([
+            JSON.stringify([
+              "reference not added: its path names no drive, or no root after its drive; write it in full with the drive letter, as C:\\docs",
+              { path: strings.relative },
+            ]),
+          ]),
+        )
+        return
+      }
+      expect(listed).toEqual([
+        { name: "ref-forward", git: "c:/docs" },
+        { name: "ref-object", local: path.join(project, ".orbit", "C:\\docs") },
+        { name: "ref-relative", git: "C:docs" },
+        { name: "ref-relative-object", local: path.join(project, ".orbit", "C:docs") },
+      ])
+      expect(warnings).toEqual([])
+    }),
+  { timeout: CORE_STALL_LIMIT },
+)

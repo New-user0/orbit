@@ -2787,6 +2787,19 @@ The reader list in the `ConfigTrust` header arrived only after the third round.
 
 - Config references go through `ConfigVariable.substitute` with `within`, which expands no `{env:}`, refuses
   `{file://host/share}` before the disk is touched, and checks the real path of a file.
+- On Windows a config path that names no drive (`\x` or `/x`, which `path.isAbsolute` accepts) is read against the
+  working folder's drive, so the place it names depends on where the process starts. `ConfigVariable.driveless` is the
+  one check, and each config path that loads or reads something meets it before it is resolved: a provider package
+  (`Provider.loadPackage` fails), a plugin (the supervisor lists it as failed), a skill folder and a local reference
+  (left out with a warning each time the config is read), and a `{file:}` value (`ConfigInvalidError`). A local
+  reference that names a drive with no root after it (`C:docs`) is read against the config's folder, or that drive's own
+  working folder, and is left out with the same warning. A string reference that starts with a drive letter is a local
+  path on Windows, as git reads it, never scp-style `host:path`, and loads like the `{ path }` form. Proof:
+  `packages/core/test/driveless-path.test.ts`, a row per surface and spelling worked from the planted folder's drive,
+  with the drive spelling as the control (and the device spelling where the surface reads one); "a string reference with
+  a drive letter is local on Windows, and one relative to its drive is left out" (the same strings off Windows keep their
+  old reading); and "warns of a reference that names no drive when a reload brings it" in
+  `packages/core/test/config/reload.test.ts`.
 - A working directory (`additional_directories`) is compared by real path: `WorkingDirectories` follows each entry with
   `ProjectTrust.leads` after refusing a share or device spelling, and the allow `Permission` places for it decides a place
   only when every lead of the place is in the real folder (`Agent.heldFolders` in `decide.contained`). So a link inside

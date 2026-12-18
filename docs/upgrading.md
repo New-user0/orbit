@@ -1202,16 +1202,33 @@ that lives only in the project folder or in a relative `PATH` entry.
 
 **What to do:** Write the program's full path in the command, or put its folder on `PATH` as an absolute path.
 
-### A provider package path on Windows must name its drive
+### A config path on Windows must name its drive
 
-On Windows a `providers.<id>.package` path that starts with a single `\` or `/`, such as `/pkg/provider.js` or the
-same path written with backslashes, used to load from the root of whatever drive the server was working on. It now
-fails to load, with an error that names the path. A path with a drive letter and a `file://` URL load as before. Other
-systems are unchanged.
+On Windows a config path that starts with a single `\` or `/`, such as `/pkg/provider.js` or the same path written with
+backslashes, used to load or read from the root of whatever drive the server was working on. Each such path is now
+refused before anything is loaded or read, and the refusal names the path:
 
-**Affects:** Windows users whose config names a provider package by a path with no drive letter.
+- A `providers.<id>.package` path fails to load, with an error.
+- A `plugins` path is listed as a failed plugin, with the error `Plugin path ... names no drive`.
+- A `skills` folder is not read, with a warning.
+- A local reference under `references` is left out, with a warning each time the config is read. A reference that names
+  a drive with no root after it, such as `C:docs`, is left out with the same warning, in the string form and in the
+  `{ "path": ... }` form: it was read against the config's folder, or against that drive's own working folder when the
+  config was on another drive.
+- A `{file:}` value fails the whole config with a config error that names the token.
 
-**What to do:** Add the drive letter, for example `C:\pkg\provider.js`.
+A path with a drive letter and, for a provider package, a `file://` URL load as before.
+
+A reference written as a string that starts with a drive letter, such as `"C:\\docs"` or `"c:/docs"`, is now a local
+folder on Windows, as git reads such a path, and loads like `{ "path": "C:\\docs" }`. It used to be read as a git
+repository, or left out with no warning. Other systems are unchanged.
+
+**Affects:** Windows users whose config names a provider package, a plugin, a skill folder, a local reference or a
+`{file:}` value by a path with no drive letter, or a reference by a drive with no root after it; and Windows users who
+wrote a drive-letter string reference meaning a git repository.
+
+**What to do:** Write the path in full with its drive letter, for example `C:\pkg\provider.js` or `C:\docs`, and write
+a git repository reference as a URL.
 
 ## Clients
 

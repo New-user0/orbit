@@ -57,35 +57,44 @@ export const Plugin = define({
   }),
 })
 
-// A rooted path with no drive is read against the working folder's drive, so it names another folder wherever the
-// process starts (class 4). It is left out, with a warning each time the config is read.
+// A rooted path with no drive is read against the working folder's drive, and a drive with no root after it (`C:docs`)
+// against that drive's own working folder when the config is on another drive, so either names a folder that depends on
+// where the process starts (class 4). It is left out, with a warning each time the config is read.
 const warnDriveless = (entries: readonly Entry[]) =>
   Effect.forEach(
     entries
       .filter((entry): entry is Document => entry.type === "document")
       .flatMap((doc) => Object.values(doc.info.references ?? {}).flatMap((entry) => driveless(entry) ?? [])),
     (value) =>
-      Effect.logWarning("reference not added: its path names no drive; write it with the drive letter", {
-        path: value,
-      }),
+      Effect.logWarning(
+        "reference not added: its path names no drive, or no root after its drive; write it in full with the drive letter, as C:\\docs",
+        { path: value },
+      ),
     { discard: true },
   )
 
-// The path of a local reference that names no drive, if it is one.
+// The path of a local reference that names no drive or no root after its drive, if it is one.
 function driveless(entry: ConfigReference.Entry) {
   if (!local(entry)) return undefined
   const value = typeof entry === "string" ? entry : entry.path
-  return ConfigVariable.driveless(value) ? value : undefined
+  return ConfigVariable.driveless(value) || (process.platform === "win32" && /^[A-Za-z]:(?![\\/])/.test(value))
+    ? value
+    : undefined
 }
 
 function validAlias(name: string) {
   return name.length > 0 && !/[\/\s`,]/.test(name)
 }
 
+// On Windows a string that starts with a drive letter is a path, never scp-style `host:path`, as git reads it.
 function local(entry: ConfigReference.Entry): entry is string | ConfigReference.Local {
-  return typeof entry === "string"
-    ? entry.startsWith(".") || entry.startsWith("/") || entry.startsWith("~")
-    : "path" in entry
+  if (typeof entry !== "string") return "path" in entry
+  return (
+    entry.startsWith(".") ||
+    entry.startsWith("/") ||
+    entry.startsWith("~") ||
+    (process.platform === "win32" && /^[A-Za-z]:/.test(entry))
+  )
 }
 
 function localPath(directory: string, home: string, value: string) {
